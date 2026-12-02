@@ -25,3 +25,7 @@ firestore-debug.log*
 .DS_Store
 Thumbs.db
 .kilo/
+
+# Private keys and Firebase service account credentials
+*.pem
+*serviceAccountKey*.json
