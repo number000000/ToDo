@@ -1,9 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  signInWithRedirect,
+  signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
 import {
@@ -48,9 +46,9 @@ export const db = initializeFirestore(app, {
   }),
 });
 
-const googleProvider = new GoogleAuthProvider();
+export const signInWithEmail = (
+  email: string,
+  password: string
+) => signInWithEmailAndPassword(auth, email, password);
 
-export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
-export const signInWithGoogleRedirect = () =>
-  signInWithRedirect(auth, googleProvider);
 export const signOutUser = () => signOut(auth);
