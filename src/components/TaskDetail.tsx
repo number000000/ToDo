@@ -24,7 +24,6 @@ import {
   getAttachmentBlob,
   getPreviewableBlob,
   isImageFile,
-  sanitizeFileName,
   saveAttachmentBlob,
 } from '../lib/attachmentStorage';
 
@@ -872,7 +871,6 @@ export function TaskDetail({
             }  
             const attId = crypto.randomUUID();
             const originalName = f.name;
-            const safeName = sanitizeFileName(f.name);
 
             setFileUploadProgress({
               name: originalName,
@@ -888,7 +886,7 @@ export function TaskDetail({
                   ...existing,
                   {
                     id: attId,
-                    name: safeName,
+                    name: originalName,
                     size: f.size,
                     type: f.type,
                   },
