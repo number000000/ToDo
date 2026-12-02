@@ -36,6 +36,19 @@ export async function getAttachmentBlob(id: string): Promise<Blob | null> {
   });
 }
 
+// TODO: Implement cross-device attachment garbage collection.
+//
+// Attachments are stored locally in IndexedDB, while their
+// metadata is synchronized through Firestore. Deleting a task
+// or attachment on another device may leave orphaned blobs
+// in this device's IndexedDB.
+//
+// Reconcile local attachment IDs against authoritative remote
+// metadata after successful synchronization.
+//
+// Preserve attachments associated with trashed tasks, pending
+// uploads, shared lists, and other user accounts. Never delete
+// files based on incomplete or offline snapshots.
 export async function deleteAttachmentBlob(id: string): Promise<void> {
   const db = await openAttachmentsDb();
   return new Promise((resolve, reject) => {
