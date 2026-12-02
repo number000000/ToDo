@@ -1,6 +1,5 @@
 import { deleteDoc, doc, setDoc } from 'firebase/firestore';
 import {
-  deleteToken,
   getMessaging,
   getToken,
   isSupported,
@@ -21,6 +20,11 @@ export type NotificationSetupStatus =
   | 'missing-vapid';
 
 let messagingPromise: Promise<Messaging | null> | null = null;
+//key is the user's UID, and the value is the ongoing registration promise.
+const pendingRegistrations = new Map<
+  string,
+  Promise<NotificationSetupStatus>
+>();
 
 async function getMessagingInstance(): Promise<Messaging | null> {
   if (!isFirebaseConfigured || typeof window === 'undefined') return null;
@@ -74,13 +78,15 @@ export function isIosNonStandalone(): boolean {
   return isIos && !isStandalone;
 }
 
-export async function registerDevicePushToken(
+async function registerDevicePushTokenInternal(
   uid: string
 ): Promise<NotificationSetupStatus> {
   if (!isNotificationApiSupported()) return 'unsupported';
+
   if (Notification.permission !== 'granted') {
     return Notification.permission;
   }
+
   if (!VAPID_KEY || VAPID_KEY.includes('PASTE_YOUR')) {
     return 'missing-vapid';
   }
@@ -88,8 +94,11 @@ export async function registerDevicePushToken(
   const messaging = await getMessagingInstance();
   if (!messaging) return 'unsupported';
 
-  const serviceWorkerRegistration = await navigator.serviceWorker.ready;
+  const serviceWorkerRegistration =
+    await navigator.serviceWorker.ready;
+
   let token = '';
+
   try {
     token = await getToken(messaging, {
       vapidKey: VAPID_KEY,
@@ -99,20 +108,48 @@ export async function registerDevicePushToken(
     console.warn('FCM getToken failed:', err);
     return 'unsupported';
   }
+
   if (!token) return 'unsupported';
 
   const tokenId = await hashToken(token);
-  await setDoc(
-    doc(db, 'users', uid, 'fcmTokens', tokenId),
-    {
-      token,
-      platform: getPlatformLabel(),
-      updatedAtMs: Date.now(),
-    },
-    { merge: true }
-  );
-  localStorage.setItem(TOKEN_ID_STORAGE_KEY, tokenId);
+
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'fcmTokens', tokenId),
+      {
+        token,
+        platform: getPlatformLabel(),
+        updatedAtMs: Date.now(),
+      },
+      { merge: true }
+    );
+
+    localStorage.setItem(TOKEN_ID_STORAGE_KEY, tokenId);
+  } catch (err) {
+    console.error('FCM token registration failed:', err);
+    throw err;
+  }
+
   return 'granted';
+}
+
+export function registerDevicePushToken(
+  uid: string
+): Promise<NotificationSetupStatus> {
+  const pending = pendingRegistrations.get(uid);
+
+  if (pending) {
+    return pending;
+  }
+
+  const promise = registerDevicePushTokenInternal(uid)
+    .finally(() => {
+      pendingRegistrations.delete(uid);
+    });
+
+  pendingRegistrations.set(uid, promise);
+
+  return promise;
 }
 
 export async function requestAndEnableNotifications(
@@ -132,24 +169,35 @@ export async function requestAndEnableNotifications(
   return registerDevicePushToken(uid);
 }
 
-export async function unregisterDevicePushToken(uid: string): Promise<void> {
+// TODO: Implement complete FCM token lifecycle management.
+// Currently, disabling notifications only removes the token document
+// from Firestore without revoking the underlying FCM registration.
+//
+// Future improvements:
+// - Safely revoke FCM tokens using the existing custom service worker (sw.js).
+// - Unsubscribe the browser from push notifications when disabled.
+// - Prevent direct FCM messages from reaching disabled devices.
+// - Handle token cleanup failures when offline and retry on reconnect.
+// - Clean up device tokens when signing out or switching accounts.
+// - Remove stale tokens when FCM tokens are refreshed or rotated.
+//
+// Avoid restoring deleteToken() without resolving the service worker
+// registration issue, which causes Firebase to request the nonexistent
+// firebase-messaging-sw.js and encounter a text/html MIME type error.
+export async function unregisterDevicePushToken(
+  uid: string
+): Promise<void> {
   const tokenId = localStorage.getItem(TOKEN_ID_STORAGE_KEY);
-  if (tokenId) {
-    try {
-      await deleteDoc(doc(db, 'users', uid, 'fcmTokens', tokenId));
-    } catch {
-      // Ignore cleanup failures when offline
-    }
-    localStorage.removeItem(TOKEN_ID_STORAGE_KEY);
+
+  if (!tokenId) {
+    return;
   }
 
-  const messaging = await getMessagingInstance();
-  if (messaging) {
-    try {
-      await deleteToken(messaging);
-    } catch {
-      // Ignore if no token existed
-    }
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'fcmTokens', tokenId));
+    localStorage.removeItem(TOKEN_ID_STORAGE_KEY);
+  } catch (err) {
+    console.warn('[FCM] Failed to remove token from Firestore:', err);
   }
 }
 
