@@ -3463,7 +3463,7 @@
   background: #10b981;
 }
 
-/* Background Photo Source Chooser (Local Device + Google Photos) */
+/* Background Photo Source Chooser (Local Device) */
 .bg-source-chooser {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -19,7 +19,6 @@ const REQUIRED_APIS = [
   { id: 'fcm.googleapis.com', label: 'Firebase Cloud Messaging (Push)' },
   { id: 'firebaseinstallations.googleapis.com', label: 'Firebase Installations' },
   { id: 'drive.googleapis.com', label: 'Google Drive API (Attachments & Backups)' },
-  { id: 'photospicker.googleapis.com', label: 'Google Photos Picker API (Backgrounds)' },
 ];
 
 const args = process.argv.slice(2);

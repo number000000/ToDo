@@ -22,7 +22,7 @@ export function WhatsNewModal({ onClose }: WhatsNewModalProps) {
           <li>Live collaborator presence and typing indicators on shared lists</li>
           <li>Full PWA Share Target support for links, notes, and shared files/images</li>
           <li>Kanban Board, Planned Calendar, Saved Smart Filters, and live iCal feed</li>
-          <li>Google Drive attachments/backups and Google Photos background picker</li>
+          <li>Google Drive attachments/backups</li>
           <li>WYSIWYG rich notes, Focus/Pomodoro timer, and Daily Review insights</li>
         </ul>
       </div>

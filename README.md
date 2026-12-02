@@ -75,7 +75,7 @@ Firebase stores your tasks, handles Google Sign-In, and hosts your website on th
 1. In the left sidebar, click **Build → Firestore Database**, then click **Create database**.
 2. Choose **Start in production mode** → **Next** → pick a location close to you → **Enable**.
 
-### 2.5 Enable Google Drive & Photos Picker APIs (Optional — Free Cloud Attachments, Backups & Backgrounds)
+### 2.5 [*Google login and drive supports are removed in current version*] Enable Google Drive & Photos Picker APIs (Optional — Free Cloud Attachments, Backups & Backgrounds)
 Want task attachments and full `.zip` backups stored privately in your own free 15 GB Google Drive (without upgrading Firebase to a paid plan), or want to pick list background wallpapers directly from **Google Photos**?
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and select your Firebase project from the top project picker.
 2. Go to **APIs & Services → Library**, search for **Google Drive API**, and click **Enable**.

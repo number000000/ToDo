@@ -94,7 +94,6 @@ import {
   uploadFileToDrive,
   withDriveAuthRetry,
 } from './lib/googleDrive';
-import { pickPhotoFromGooglePhotos } from './lib/googlePhotosPicker';
 import { getContextSubmenuPosition, ContextSubmenuPosition } from './lib/contextMenu';
 import { runViewTransition, useAnimatedPresence, useFlipList, useRetainedValue } from './lib/motion';
 import {
@@ -2272,50 +2271,6 @@ const [gridEditText, setGridEditText] = useState('');
         message,
       });
     } finally {
-      setBackgroundUploadInProgress(false);
-    }
-  };
-  const handlePickGooglePhotoBackground = async () => {
-    if (!user || backgroundUploadInProgress) return;
-    if (selection.type === 'list' && (!currentList || currentList.ownerUid !== user.uid)) return;
-    if (!navigator.onLine) {
-      setError('You are offline. Reconnect to pick a photo from Google Photos.');
-      return;
-    }
-    setBgSourceChooserOpen(false);
-    setError(null);
-    setBackgroundUploadInProgress(true);
-    setBackgroundUploadStatus({
-      stage: 'preparing',
-      progress: 15,
-      message: 'Connecting to Google Photos…',
-    });
-    try {
-      const pickedFile = await pickPhotoFromGooglePhotos({
-        user,
-        onStatus: (message) => {
-          setBackgroundUploadStatus({
-            stage: 'uploading',
-            progress: message.includes('Downloading') ? 55 : 25,
-            message,
-          });
-        },
-      });
-      if (!pickedFile) {
-        setBackgroundUploadStatus(null);
-        setBackgroundUploadInProgress(false);
-        return;
-      }
-      setBackgroundUploadInProgress(false);
-      await handleUploadListBackground(pickedFile);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to pick photo from Google Photos';
-      setError(message);
-      setBackgroundUploadStatus({
-        stage: 'error',
-        progress: 0,
-        message,
-      });
       setBackgroundUploadInProgress(false);
     }
   };
@@ -4850,7 +4805,7 @@ const [gridEditText, setGridEditText] = useState('');
                         role="menuitem"
                         className="list-theme-tile list-theme-upload-tile"
                         aria-label={backgroundUploadInProgress ? 'Uploading background image' : 'Add background photo'}
-                        title={backgroundUploadInProgress ? 'Uploading background image' : 'Add background photo (Device or Google Photos)'}
+                        title={backgroundUploadInProgress ? 'Uploading background image' : 'Add background photo from device'}
                         aria-expanded={bgSourceChooserOpen}
                         disabled={backgroundUploadInProgress}
                         onClick={() => setBgSourceChooserOpen((open) => !open)}
@@ -4877,20 +4832,6 @@ const [gridEditText, setGridEditText] = useState('');
                             <line x1="12" y1="3" x2="12" y2="15" />
                           </svg>
                           <span>From device</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="bg-source-btn"
-                          disabled={backgroundUploadInProgress}
-                          onClick={() => void handlePickGooglePhotoBackground()}
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-                            <path fill="#EA4335" d="M12 12V3.5A4.5 4.5 0 0 1 16.5 8c0 2.2-1.8 4-4.5 4Z" />
-                            <path fill="#FBBC04" d="M12 12H3.5A4.5 4.5 0 0 1 8 7.5c2.2 0 4 1.8 4 4.5Z" />
-                            <path fill="#34A853" d="M12 12v8.5A4.5 4.5 0 0 1 7.5 16c0-2.2 1.8-4 4.5-4Z" />
-                            <path fill="#4285F4" d="M12 12h8.5a4.5 4.5 0 0 1-4.5 4.5c-2.2 0-4-1.8-4-4.5Z" />
-                          </svg>
-                          <span>Google Photos</span>
                         </button>
                       </div>
                     )}
@@ -5439,7 +5380,7 @@ const [gridEditText, setGridEditText] = useState('');
                             role="menuitem"
                             className="list-theme-tile list-theme-upload-tile"
                             aria-label={backgroundUploadInProgress ? 'Uploading background image' : 'Add background photo'}
-                            title={backgroundUploadInProgress ? 'Uploading background image' : 'Add background photo (Device or Google Photos)'}
+                            title={backgroundUploadInProgress ? 'Uploading background image' : 'Add background photo from device'}
                             aria-expanded={bgSourceChooserOpen}
                             disabled={backgroundUploadInProgress}
                             onClick={() => setBgSourceChooserOpen((open) => !open)}
@@ -5468,20 +5409,6 @@ const [gridEditText, setGridEditText] = useState('');
                             <line x1="12" y1="3" x2="12" y2="15" />
                           </svg>
                           <span>From device</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="bg-source-btn"
-                          disabled={backgroundUploadInProgress}
-                          onClick={() => void handlePickGooglePhotoBackground()}
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-                            <path fill="#EA4335" d="M12 12V3.5A4.5 4.5 0 0 1 16.5 8c0 2.2-1.8 4-4.5 4Z" />
-                            <path fill="#FBBC04" d="M12 12H3.5A4.5 4.5 0 0 1 8 7.5c2.2 0 4 1.8 4 4.5Z" />
-                            <path fill="#34A853" d="M12 12v8.5A4.5 4.5 0 0 1 7.5 16c0-2.2 1.8-4 4.5-4Z" />
-                            <path fill="#4285F4" d="M12 12h8.5a4.5 4.5 0 0 1-4.5 4.5c-2.2 0-4-1.8-4-4.5Z" />
-                          </svg>
-                          <span>Google Photos</span>
                         </button>
                       </div>
                     )}
