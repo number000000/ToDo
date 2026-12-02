@@ -104,6 +104,45 @@ select {
   color: var(--color-text);
 }
 
+.email-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 20px;
+  width: 100%;
+  text-align: left;
+}
+
+.email-login-form label {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.email-login-form input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #8886;
+  border-radius: 8px;
+  font: inherit;
+  color: var(--color-text);
+  background: transparent;
+}
+
+.email-login-form input:focus {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+}
+
+.email-login-form button {
+  margin-top: 8px;
+}
+
+.email-login-form button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .brand-mark {
   width: 56px;
   height: 56px;

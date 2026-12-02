@@ -25,8 +25,7 @@ import {
   auth,
   db,
   isFirebaseConfigured,
-  signInWithGoogle,
-  signInWithGoogleRedirect,
+  signInWithEmail,
   signOutUser,
 } from './lib/firebase';
 import { TaskRow } from './components/TaskRow';
@@ -173,6 +172,9 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const recurringSpawnedIdsRef = useRef<Set<string>>(new Set());
   const [authReady, setAuthReady] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
   const [lists, setLists] = useState<TodoList[]>([]);
 
 
@@ -4286,26 +4288,34 @@ const [gridEditText, setGridEditText] = useState('');
   }
 
   if (!user) {
-    const handleSignIn = async () => {
+    const handleSignIn = async (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+
+      if (loginBusy) return;
+
       setError(null);
+
       if (!navigator.onLine) {
         setError('You are offline. Connect to the internet to sign in.');
         return;
       }
+
+      setLoginBusy(true);
+
       try {
-        await signInWithGoogle();
-      } catch (err: unknown) {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code: unknown }).code)
-            : '';
-        if (code === 'auth/popup-blocked') {
-          await signInWithGoogleRedirect();
-          return;
-        }
-        setError(
-          err instanceof Error ? err.message : 'Google sign-in failed'
+        await signInWithEmail(
+          loginEmail.trim(),
+          loginPassword
         );
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Sign-in failed. Please try again.'
+        );
+      } finally {
+        setLoginPassword('');
+        setLoginBusy(false);
       }
     };
 
@@ -4313,12 +4323,52 @@ const [gridEditText, setGridEditText] = useState('');
       <main className="auth-screen">
         <div className="auth-card">
           <div className="brand-mark">✓</div>
+
           <h1>ToDo</h1>
-          <p>Your free, cross-platform replacement for Microsoft To Do.</p>
-          {error && <p className="error">{error}</p>}
-          <button className="primary full" onClick={handleSignIn}>
-            Sign in with Google
-          </button>
+          <p>Sign in to synchronize your tasks.</p>
+
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+
+          <form
+            className="email-login-form"
+            onSubmit={handleSignIn}
+          >
+            <label htmlFor="login-email">Email</label>
+            <input
+              id="login-email"
+              type="email"
+              autoComplete="username"
+              placeholder="Email address"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              disabled={loginBusy}
+              required
+            />
+
+            <label htmlFor="login-password">Password</label>
+            <input
+              id="login-password"
+              type="password"
+              autoComplete="current-password"
+              placeholder="Password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              disabled={loginBusy}
+              required
+            />
+
+            <button
+              className="primary full"
+              type="submit"
+              disabled={loginBusy}
+            >
+              {loginBusy ? 'Signing in…' : 'Sign in'}
+            </button>
+          </form>
         </div>
       </main>
     );
