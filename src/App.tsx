@@ -3431,28 +3431,62 @@ const [gridEditText, setGridEditText] = useState('');
         | { kind: 'list'; id: string; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
         | { kind: 'item'; listId: string; itemId: string; ref: ReturnType<typeof doc>; data: Record<string, unknown> };
 
-      const allOps: WriteOp[] = [
-        ...groupWrites.map((w) => ({ kind: 'group' as const, ...w })),
-        ...listWrites.map((w) => ({ kind: 'list' as const, ...w })),
-        ...itemWrites.map((w) => ({ kind: 'item' as const, ...w })),
+      const writePhases: WriteOp[][] = [
+        groupWrites.map((w) => ({
+          kind: 'group' as const,
+          ...w,
+        })),
+        listWrites.map((w) => ({
+          kind: 'list' as const,
+          ...w,
+        })),
+        itemWrites.map((w) => ({
+          kind: 'item' as const,
+          ...w,
+        })),
       ];
 
-      const totalBatches = Math.max(1, Math.ceil(allOps.length / 400));
-      for (let batchIdx = 0; batchIdx < allOps.length; batchIdx += 400) {
-        const chunk = allOps.slice(batchIdx, batchIdx + 400);
-        const batchNum = Math.floor(batchIdx / 400) + 1;
-        onProgress?.(`Writing batch ${batchNum}/${totalBatches}…`);
-        const batch = writeBatch(db);
-        for (const op of chunk) {
-          batch.set(op.ref, op.data);
+      const phaseNames = ['folders', 'lists', 'tasks'];
+
+      for (let phase = 0; phase < writePhases.length; phase++) {
+        const ops = writePhases[phase];
+
+        // Task writes require security rule lookups of parent lists.
+        const batchSize = phase === 2 ? 20 : 400;
+
+        const totalBatches = Math.ceil(ops.length / batchSize);
+
+        for (let start = 0; start < ops.length; start += batchSize) {
+          const chunk = ops.slice(start, start + batchSize);
+          const batchNum = Math.floor(start / batchSize) + 1;
+
+          onProgress?.(
+            `Restoring ${phaseNames[phase]} (${batchNum}/${totalBatches})…`
+          );
+
+          const batch = writeBatch(db);
+
+          for (const op of chunk) {
+            batch.set(op.ref, op.data);
+          }
+
+          await batch.commit();
+
+          for (const op of chunk) {
+            if (op.kind === 'group') {
+              partialRecord.groupIds.push(op.id);
+            } else if (op.kind === 'list') {
+              partialRecord.listIds.push(op.id);
+            } else {
+              partialRecord.itemPaths.push({
+                listId: op.listId,
+                itemId: op.itemId,
+              });
+            }
+          }
+
+          persistPartial();
         }
-        await batch.commit();
-        for (const op of chunk) {
-          if (op.kind === 'group') partialRecord.groupIds.push(op.id);
-          else if (op.kind === 'list') partialRecord.listIds.push(op.id);
-          else partialRecord.itemPaths.push({ listId: op.listId, itemId: op.itemId });
-        }
-        persistPartial();
       }
 
       if (manifest.settings && typeof manifest.settings === 'object') {
