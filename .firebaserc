@@ -1,5 +1,7 @@
 {
   "projects": {
-    "default": "todo-232b3"
-  }
+    "default": "personal-todo-a5615"
+  },
+  "targets": {},
+  "etags": {}
 }

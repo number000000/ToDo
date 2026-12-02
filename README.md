@@ -6,6 +6,29 @@ You do **not** need to be a programmer to set this up for yourself. Just follow 
 
 ---
 
+## Changes from the Original Project
+
+This fork is customized to reduce dependencies on
+Google services and improve compatibility with
+restricted network environments.
+
+- Replaced Google Sign-In with Email/Password authentication.
+- Removed Google Drive integration.
+- Removed Google Photos integration.
+- Preserved Firestore task synchronization.
+- Preserved local attachments through IndexedDB.
+- Preserved local ZIP backup and restore.
+
+### Known Limitations
+
+- Attachment contents are stored locally and do not
+  synchronize across devices.
+- Firebase services are still required for authentication
+  and cloud synchronization.
+- Mainland China connectivity has not yet been verified.
+
+---
+
 ## What You Need Before Starting (Free Accounts)
 
 1. **A Google account** (for [Firebase](https://console.firebase.google.com/))

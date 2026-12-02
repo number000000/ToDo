@@ -17,8 +17,7 @@ const REQUIRED_APIS = [
   { id: 'identitytoolkit.googleapis.com', label: 'Firebase Authentication' },
   { id: 'firebasehosting.googleapis.com', label: 'Firebase Hosting' },
   { id: 'fcm.googleapis.com', label: 'Firebase Cloud Messaging (Push)' },
-  { id: 'firebaseinstallations.googleapis.com', label: 'Firebase Installations' },
-  { id: 'drive.googleapis.com', label: 'Google Drive API (Attachments & Backups)' },
+  { id: 'firebaseinstallations.googleapis.com', label: 'Firebase Installations' }
 ];
 
 const args = process.argv.slice(2);

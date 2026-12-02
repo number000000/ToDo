@@ -20,23 +20,13 @@ import { formatTypingLabel, ListPresencePeer, TypingContext } from '../lib/prese
 import { RichNotesEditor } from './RichNotesEditor';
 import { AppSelect } from './AppSelect';
 import {
-  deleteAttachmentWithDrive,
-  fetchListCollaboratorEmails,
-  getAttachmentBlobWithDrive,
+  deleteAttachmentBlob,
+  getAttachmentBlob,
   getPreviewableBlob,
   isImageFile,
   sanitizeFileName,
   saveAttachmentBlob,
-  uploadAttachmentToDrive,
 } from '../lib/attachmentStorage';
-import {
-  connectGoogleDrive,
-  ensureDriveAccessToken,
-  getDriveFileDownloadUrl,
-  getDriveFileViewUrl,
-  isDriveSessionActive,
-  subscribeDriveSession,
-} from '../lib/googleDrive';
 
 function addDaysStr(baseYmd: string, days: number): string {
   const [y, m, d] = baseYmd.split('-').map(Number);
@@ -52,12 +42,10 @@ interface TaskDetailProps {
   allItems?: TodoItem[];
   listTitle?: string;
   listIcon?: string | null;
-  parentList?: { id: string; ownerUid: string; memberUids?: string[] } | null;
   typingPeers?: ListPresencePeer[];
   onTypingActivity?: (context: TypingContext | null, taskId?: string | null) => void;
   exiting?: boolean;
   onStartFocus?: (item: TodoItem, minutes?: number) => void;
-  onDriveConnected?: () => void;
   onClose: () => void;
   onUpdate: (item: TodoItem, patch: Partial<TodoItem>) => Promise<void>;
   onDelete: (item: TodoItem) => Promise<void>;
@@ -71,12 +59,10 @@ export function TaskDetail({
   allItems = [],
   listTitle,
   listIcon,
-  parentList,
   typingPeers = [],
   onTypingActivity,
   exiting = false,
   onStartFocus,
-  onDriveConnected,
   onClose,
   onUpdate,
   onDelete,
@@ -124,11 +110,9 @@ export function TaskDetail({
   const [repeatDays, setRepeatDays] = useState<number[]>(item.repeatCustom?.days ?? []);
   const [assignNoteOpen, setAssignNoteOpen] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
-  const [driveConnectedNow, setDriveConnectedNow] = useState<boolean>(() => isDriveSessionActive());
-  const [driveBusy, setDriveBusy] = useState(false);
   const [fileUploadProgress, setFileUploadProgress] = useState<{
     name: string;
-    stage: 'connecting' | 'saving' | 'uploading' | 'done';
+    stage: 'saving' | 'done';
     percent: number;
   } | null>(null);
   const [attachmentThumbs, setAttachmentThumbs] = useState<Record<string, string>>({});
@@ -140,11 +124,6 @@ export function TaskDetail({
     textContent?: string;
   } | null>(null);
   const [previewZoom, setPreviewZoom] = useState(1);
-
-  useEffect(() => {
-    setDriveConnectedNow(isDriveSessionActive());
-    return subscribeDriveSession(setDriveConnectedNow);
-  }, []);
 
   useEffect(() => {
     if (!previewModal) return;
@@ -180,7 +159,7 @@ export function TaskDetail({
       for (const att of atts) {
         if (!isImageFile(att.name, att.type)) continue;
         try {
-          const blob = await getAttachmentBlobWithDrive(att, { interactive: false });
+          const blob = await getAttachmentBlob(att.id);
           if (!blob || cancelled) continue;
           const previewBlob = await getPreviewableBlob(blob, att.name, att.type);
           if (cancelled) continue;
@@ -204,40 +183,47 @@ export function TaskDetail({
     };
   }, [item.id, item.attachments]);
 
-  const handleDownloadAttachment = async (att: { id: string; name: string; driveFileId?: string; uploadedByUid?: string }) => {
+  const handleDownloadAttachment = async (
+    att: { id: string; name: string }
+  ) => {
     setFileError(null);
-    const isSharedFromOther = Boolean(att.driveFileId && att.uploadedByUid && currentUserId && att.uploadedByUid !== currentUserId);
-    const blob = isSharedFromOther ? null : await getAttachmentBlobWithDrive(att, { interactive: true });
-    if (isDriveSessionActive()) setDriveConnectedNow(true);
-    if (!blob) {
-      if (att.driveFileId) {
-        window.open(getDriveFileDownloadUrl(att.driveFileId), '_blank', 'noopener,noreferrer');
+
+    try {
+      const blob = await getAttachmentBlob(att.id);
+
+      if (!blob) {
+        setFileError('File is not available on this device. File sync across devices has not been implemented yet.');
         return;
       }
-      setFileError('File data not found locally. Please re-add the file.');
-      return;
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+
+      a.href = url;
+      a.download = att.name;
+
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setFileError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to download attachment.'
+      );
     }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = att.name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const handlePreviewAttachment = async (att: { id: string; name: string; type?: string; driveFileId?: string; uploadedByUid?: string }) => {
+  const handlePreviewAttachment = async (
+    att: { id: string; name: string; type?: string }
+  ) => {
     setFileError(null);
-    const isSharedFromOther = Boolean(att.driveFileId && att.uploadedByUid && currentUserId && att.uploadedByUid !== currentUserId);
-    const blob = isSharedFromOther ? null : await getAttachmentBlobWithDrive(att, { interactive: true });
-    if (isDriveSessionActive()) setDriveConnectedNow(true);
+    const blob = await getAttachmentBlob(att.id);
+
     if (!blob) {
-      if (att.driveFileId) {
-        window.open(getDriveFileViewUrl(att.driveFileId), '_blank', 'noopener,noreferrer');
-        return;
-      }
-      setFileError('File data not found locally. Please re-add the file.');
+      setFileError('File is not available on this device. File sync across devices has not been implemented yet.');
       return;
     }
     if (isImageFile(att.name, att.type)) {
@@ -858,35 +844,6 @@ export function TaskDetail({
             <PaperclipIcon size={20} />
             <span>Add file</span>
           </button>
-          <button
-            type="button"
-            className={`detail-drive-pill ${driveConnectedNow ? 'connected' : ''}`}
-            disabled={driveBusy}
-            title={
-              driveConnectedNow
-                ? 'Synced to ToDo PWA/Attachments in Google Drive · Click to refresh session'
-                : 'Connect your Google Drive to sync attachments across devices'
-            }
-            onClick={async () => {
-              setFileError(null);
-              setDriveBusy(true);
-              try {
-                await connectGoogleDrive();
-                setDriveConnectedNow(true);
-                onDriveConnected?.();
-              } catch (err) {
-                setFileError(err instanceof Error ? err.message : 'Failed to connect Google Drive.');
-              } finally {
-                setDriveBusy(false);
-              }
-            }}
-          >
-            {driveConnectedNow && <span className="detail-drive-pill-dot" aria-hidden="true" />}
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
-            </svg>
-            <span>{driveBusy ? 'Connecting…' : driveConnectedNow ? 'Drive' : 'Connect Drive'}</span>
-          </button>
         </div>
         <input
           ref={fileInputRef}
@@ -912,101 +869,62 @@ export function TaskDetail({
               setFileError('Maximum 10 files per task.');
               e.target.value = '';
               return;
-            }
-            const attId = String(Date.now());
+            }  
+            const attId = crypto.randomUUID();
             const originalName = f.name;
-            let driveReady = isDriveSessionActive();
-            let driveWarning: string | null = null;
+            const safeName = sanitizeFileName(f.name);
 
-            if (!driveReady) {
-              setFileUploadProgress({ name: originalName, stage: 'connecting', percent: 8 });
-              setDriveBusy(true);
-              try {
-                await ensureDriveAccessToken();
-                driveReady = true;
-                setDriveConnectedNow(true);
-                onDriveConnected?.();
-              } catch (err) {
-                driveWarning =
-                  err instanceof Error ? err.message : 'Google Drive connection was cancelled.';
-              } finally {
-                setDriveBusy(false);
-              }
-            }
+            setFileUploadProgress({
+              name: originalName,
+              stage: 'saving',
+              percent: 18,
+            });
 
-            setFileUploadProgress({ name: originalName, stage: 'saving', percent: 18 });
             try {
               await saveAttachmentBlob(attId, f);
-            } catch {
-              setFileUploadProgress(null);
-              setFileError('Failed to save file locally.');
-              e.target.value = '';
-              return;
-            }
-            const safeName = sanitizeFileName(f.name);
-            let driveFileId: string | null = null;
-            if (driveReady) {
-              setFileUploadProgress({ name: originalName, stage: 'uploading', percent: 25 });
-              try {
-                const shareWithEmails = parentList
-                  ? await fetchListCollaboratorEmails(parentList, currentUserId)
-                  : [];
-                driveFileId = await uploadAttachmentToDrive({
-                  blob: f,
-                  fileName: `${attId}-${safeName}`,
-                  contentType: f.type,
-                  interactive: true,
-                  throwOnError: true,
-                  shareWithEmails,
-                  onProgress: (pct) => {
-                    const mapped = Math.min(98, 25 + Math.round(pct * 0.73));
-                    setFileUploadProgress({ name: originalName, stage: 'uploading', percent: mapped });
+
+              await onUpdate(item, {
+                attachments: [
+                  ...existing,
+                  {
+                    id: attId,
+                    name: safeName,
+                    size: f.size,
+                    type: f.type,
                   },
-                });
-                if (driveFileId) {
-                  setDriveConnectedNow(true);
-                  onDriveConnected?.();
-                }
-              } catch (err) {
-                driveWarning =
-                  err instanceof Error ? err.message : 'Google Drive upload failed.';
-              }
-            }
-            onUpdate(item, {
-              attachments: [
-                ...existing,
-                {
-                  id: attId,
-                  name: safeName,
-                  size: f.size,
-                  type: f.type,
-                  ...(driveFileId ? { driveFileId, uploadedByUid: currentUserId || undefined } : {}),
-                },
-              ],
-            });
-            if (driveWarning) {
-              setFileError(`Saved locally, but Google Drive upload failed: ${driveWarning}`);
-              setFileUploadProgress(null);
-            } else {
-              setFileUploadProgress({ name: originalName, stage: 'done', percent: 100 });
+                ],
+              });
+
+              setFileUploadProgress({
+                name: originalName,
+                stage: 'done',
+                percent: 100,
+              });
+
               window.setTimeout(() => {
-                setFileUploadProgress((prev) => (prev?.stage === 'done' ? null : prev));
+                setFileUploadProgress((prev) =>
+                  prev?.stage === 'done' ? null : prev
+                );
               }, 1400);
+            } catch (err) {
+              setFileUploadProgress(null);
+              setFileError(
+                err instanceof Error
+                  ? err.message
+                  : 'Failed to save attachment.'
+              );
+            } finally {
+              e.target.value = '';
             }
-            e.target.value = '';
           }}
         />
         {fileUploadProgress && (
           <div className={`detail-upload-progress stage-${fileUploadProgress.stage}`} role="status" aria-live="polite">
             <div className="detail-upload-progress-row">
               <span className="detail-upload-progress-label">
-                {fileUploadProgress.stage === 'connecting'
-                  ? 'Connecting to Google Drive…'
-                  : fileUploadProgress.stage === 'saving'
-                    ? `Saving ${fileUploadProgress.name}…`
-                    : fileUploadProgress.stage === 'uploading'
-                      ? `Uploading ${fileUploadProgress.name} to Drive…`
-                      : `Uploaded ${fileUploadProgress.name}`}
+                {fileUploadProgress.stage === 'saving'
+                  ? `Saving ${fileUploadProgress.name}…`
+                  : `Saved ${fileUploadProgress.name} locally`}
               </span>
               <span className="detail-upload-progress-pct">{fileUploadProgress.percent}%</span>
             </div>
@@ -1051,7 +969,6 @@ export function TaskDetail({
                   )}
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {att.name} ({Math.max(1, Math.round(att.size / 1024))} KB)
-                    {att.driveFileId ? ' · Drive' : ''}
                     {att.missing ? ' — file unavailable' : ''}
                   </span>
                 </button>
@@ -1074,11 +991,21 @@ export function TaskDetail({
                     aria-label={`Remove ${att.name}`}
                     onClick={async () => {
                       setFileError(null);
-                      onUpdate(item, { attachments: (item.attachments ?? []).filter((a) => a.id !== att.id) });
-                      const result = await deleteAttachmentWithDrive(att, { interactive: true });
-                      if (isDriveSessionActive()) setDriveConnectedNow(true);
-                      if (result.driveError) {
-                        setFileError(`Removed from task, but ${result.driveError}`);
+
+                      try {
+                        await onUpdate(item, {
+                          attachments: (item.attachments ?? []).filter(
+                            (a) => a.id !== att.id
+                          ),
+                        });
+
+                        await deleteAttachmentBlob(att.id);
+                      } catch (err) {
+                        setFileError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Failed to remove attachment.'
+                        );
                       }
                     }}
                   >

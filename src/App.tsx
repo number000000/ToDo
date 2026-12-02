@@ -78,22 +78,9 @@ import { buildRestoredItemPayload } from './lib/backupRestore';
 import { useUserSettingsSync } from './hooks/useUserSettingsSync';
 import {
   deleteAttachmentBlob,
-  deleteAttachmentWithDrive,
-  getAttachmentBlobWithDrive,
   saveAttachmentBlob,
-  syncListDrivePermissions,
-  uploadAttachmentToDrive,
+  getAttachmentBlob
 } from './lib/attachmentStorage';
-import {
-  clearDriveSession,
-  connectGoogleDrive,
-  downloadFileFromDrive,
-  ensureDriveAccessToken,
-  isDriveSessionActive,
-  listDriveBackups,
-  uploadFileToDrive,
-  withDriveAuthRetry,
-} from './lib/googleDrive';
 import { getContextSubmenuPosition, ContextSubmenuPosition } from './lib/contextMenu';
 import { runViewTransition, useAnimatedPresence, useFlipList, useRetainedValue } from './lib/motion';
 import {
@@ -1667,26 +1654,6 @@ const [gridEditText, setGridEditText] = useState('');
     return result as Record<SmartListId, number> & Record<string, number>;
   }, [allItems, trashedItems.length, todayStr, appSettings.savedFilters, defaultTasksList]);
 
-  const prevListMembersRef = useRef<Map<string, string>>(new Map());
-  useEffect(() => {
-    if (!user) return;
-    const prevMap = prevListMembersRef.current;
-    for (const list of [...lists, ...sharedLists]) {
-      const membersKey = [...(list.memberUids ?? [])].sort().join(',');
-      const prevKey = prevMap.get(list.id);
-      prevMap.set(list.id, membersKey);
-      if (prevKey !== undefined && prevKey !== membersKey && (list.memberUids?.length ?? 0) > 0) {
-        // Silently sync Drive permissions for newly joined collaborators when Drive session is active
-        void syncListDrivePermissions({
-          list,
-          items: allItems,
-          currentUid: user.uid,
-          interactive: false,
-        }).catch(() => {});
-      }
-    }
-  }, [lists, sharedLists, allItems, user]);
-
   useEffect(() => {
     updateAppBadge(user ? counts['my-day'] : 0);
   }, [user, counts]);
@@ -2426,7 +2393,7 @@ const [gridEditText, setGridEditText] = useState('');
       const listItems = allItems.filter((i) => i.listId === listId);
       await Promise.all(
         listItems.flatMap((i) =>
-          (i.attachments ?? []).map((att) => deleteAttachmentWithDrive(att))
+          (i.attachments ?? []).map((att) => deleteAttachmentBlob(att.id))
         )
       );
       await Promise.all(
@@ -3140,7 +3107,7 @@ const [gridEditText, setGridEditText] = useState('');
     setError(null);
     try {
       await Promise.all(
-        (item.attachments ?? []).map((att) => deleteAttachmentWithDrive(att, { interactive: true }))
+        (item.attachments ?? []).map((att) => deleteAttachmentBlob(att.id))
       );
       await deleteDoc(doc(db, 'lists', item.listId, 'items', item.id));
     } catch (err) {
@@ -3163,7 +3130,7 @@ const [gridEditText, setGridEditText] = useState('');
     try {
       await Promise.all(
         trashedItems.flatMap((item) =>
-          (item.attachments ?? []).map((att) => deleteAttachmentWithDrive(att))
+          (item.attachments ?? []).map((att) => deleteAttachmentBlob(att.id))
         )
       );
       await Promise.all(
@@ -3524,14 +3491,6 @@ const [gridEditText, setGridEditText] = useState('');
   const buildCurrentBackupPackage = async (
     onArchiveProgress?: (info: { phase: 'attachments' | 'zip'; current?: number; total?: number; detail: string }) => void
   ) => {
-    const driveIdByAttId = new Map<string, string>();
-    for (const item of rawItems) {
-      for (const att of item.attachments ?? []) {
-        if (att.id && att.driveFileId) {
-          driveIdByAttId.set(att.id, att.driveFileId);
-        }
-      }
-    }
     return buildBackupArchive({
       account: user
         ? {
@@ -3550,7 +3509,7 @@ const [gridEditText, setGridEditText] = useState('');
       lists: allLists,
       items: rawItems,
       readAttachmentBlob: (id) =>
-        getAttachmentBlobWithDrive({ id, driveFileId: driveIdByAttId.get(id) }, { interactive: false }),
+        getAttachmentBlob(id),
       onProgress: onArchiveProgress,
     });
   };
@@ -3590,93 +3549,6 @@ const [gridEditText, setGridEditText] = useState('');
       trashedItems: trashedItems.length,
       warnings: missingAttachmentWarnings,
     };
-  };
-
-  const handleConnectGoogleDrive = async () => {
-    await connectGoogleDrive(user);
-    updateAppSettings({ googleDriveConnected: true });
-  };
-
-  const handleDisconnectGoogleDrive = () => {
-    clearDriveSession();
-    updateAppSettings({ googleDriveConnected: false });
-  };
-
-  const handleBackupToGoogleDrive = async (
-    onProgress?: (status: { percent: number; detail: string }) => void
-  ) => {
-    onProgress?.({
-      percent: 5,
-      detail: isDriveSessionActive()
-        ? 'Verifying Google Drive connection…'
-        : 'Connecting to Google Drive…',
-    });
-    await ensureDriveAccessToken(user);
-    updateAppSettings({ googleDriveConnected: true });
-    onProgress?.({ percent: 12, detail: `Collecting ${rawItems.length} tasks across ${allLists.length} lists…` });
-    const { zipBytes, missingAttachmentWarnings } = await buildCurrentBackupPackage((info) => {
-      if (info.phase === 'attachments' && info.total) {
-        const pct = 15 + Math.round(((info.current ?? 0) / info.total) * 35);
-        onProgress?.({ percent: pct, detail: info.detail });
-      } else if (info.phase === 'zip') {
-        onProgress?.({ percent: 54, detail: info.detail });
-      }
-    });
-    const zipCopy = new Uint8Array(zipBytes.byteLength);
-    zipCopy.set(zipBytes);
-    const blob = new Blob([zipCopy], { type: 'application/zip' });
-    const sizeLabel =
-      blob.size >= 1024 * 1024
-        ? `${(blob.size / (1024 * 1024)).toFixed(1)} MB`
-        : `${Math.max(1, Math.round(blob.size / 1024))} KB`;
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const fileName = `todo-backup-${stamp}.zip`;
-    onProgress?.({ percent: 58, detail: `Uploading ${fileName} (${sizeLabel}) to Google Drive…` });
-    await withDriveAuthRetry(
-      (token) =>
-        uploadFileToDrive({
-          token,
-          blob,
-          fileName,
-          mimeType: 'application/zip',
-          folder: 'Backups',
-          onProgress: (uploadPct) => {
-            const mapped = Math.min(99, 58 + Math.round(uploadPct * 0.41));
-            onProgress?.({
-              percent: mapped,
-              detail: `Uploading ${fileName} (${sizeLabel}) to Google Drive…`,
-            });
-          },
-        }),
-      { currentUser: user, interactive: true }
-    );
-    updateAppSettings({ googleDriveConnected: true });
-    onProgress?.({ percent: 100, detail: 'Backup saved to Google Drive' });
-    return {
-      fileName,
-      items: rawItems.length,
-      trashedItems: trashedItems.length,
-      warnings: missingAttachmentWarnings,
-    };
-  };
-
-  const handleListGoogleDriveBackups = async () => {
-    const files = await withDriveAuthRetry(
-      (token) => listDriveBackups(token),
-      { currentUser: user, interactive: true }
-    );
-    updateAppSettings({ googleDriveConnected: true });
-    return files;
-  };
-
-  const handleInspectGoogleDriveBackup = async (fileId: string): Promise<ParsedBackupPackage> => {
-    const blob = await withDriveAuthRetry(
-      (token) => downloadFileFromDrive(token, fileId),
-      { currentUser: user, interactive: true }
-    );
-    updateAppSettings({ googleDriveConnected: true });
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    return parseBackupBytes(bytes);
   };
 
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -7687,7 +7559,6 @@ const [gridEditText, setGridEditText] = useState('');
             allItems={allItems}
             listTitle={itemParentList?.title}
             listIcon={itemParentList?.icon}
-            parentList={itemParentList}
             typingPeers={getTypingPeersForTask(renderedDetailItem.id)}
             onTypingActivity={reportListTyping}
             exiting={detailPresence.isExiting}
@@ -7695,7 +7566,6 @@ const [gridEditText, setGridEditText] = useState('');
               setFocusInitialMinutes(minutes);
               setFocusTaskId(t.id);
             }}
-            onDriveConnected={() => updateAppSettings({ googleDriveConnected: true })}
             onClose={() => setSelectedItemId(null)}
             onUpdate={handleUpdateItem}
             onDelete={handleDeleteItem}
@@ -7731,35 +7601,18 @@ const [gridEditText, setGridEditText] = useState('');
               const parsed = parseTaskInput(title);
               const addedText = parsed.hasMatch ? parsed.title : title;
               const attachments: NonNullable<TodoItem['attachments']> = [];
-              let driveReadyForShare = isDriveSessionActive();
-              if (files.length > 0 && !driveReadyForShare) {
-                try {
-                  await ensureDriveAccessToken(user);
-                  driveReadyForShare = true;
-                  updateAppSettings({ googleDriveConnected: true });
-                } catch {
-                  // User cancelled Drive auth; keep local-only attachments
-                }
-              }
+
               for (const file of files) {
-                const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                const attId = crypto.randomUUID();
+
                 await saveAttachmentBlob(attId, file.blob);
-                let driveFileId: string | null = null;
-                if (driveReadyForShare) {
-                  driveFileId = await uploadAttachmentToDrive({
-                    blob: file.blob,
-                    fileName: `${attId}-${file.name}`,
-                    contentType: file.type,
-                    interactive: true,
-                  });
-                }
+
                 attachments.push({
                   id: attId,
                   name: file.name,
                   size: file.size,
                   type: file.type,
                   uploadedByUid: user.uid,
-                  ...(driveFileId ? { driveFileId } : {}),
                 });
               }
               await addDoc(collection(db, 'lists', targetListId, 'items'), {
@@ -7820,11 +7673,6 @@ const [gridEditText, setGridEditText] = useState('');
               }
               updateAppSettings({ icalFeedToken: null });
             }}
-            onConnectGoogleDrive={handleConnectGoogleDrive}
-            onDisconnectGoogleDrive={handleDisconnectGoogleDrive}
-            onBackupToGoogleDrive={handleBackupToGoogleDrive}
-            onListGoogleDriveBackups={handleListGoogleDriveBackups}
-            onInspectGoogleDriveBackup={handleInspectGoogleDriveBackup}
             focusSectionId={settingsFocus?.sectionId ?? null}
             focusToken={settingsFocus?.token ?? 0}
             isExiting={settingsPresence.isExiting}
@@ -7987,35 +7835,14 @@ const [gridEditText, setGridEditText] = useState('');
         {shareListId && (() => {
           const targetList = allLists.find((l) => l.id === shareListId);
           if (!targetList) return null;
-          const driveAttCount = allItems
-            .filter((i) => i.listId === targetList.id && !i.deletedAtMs)
-            .flatMap((i) => i.attachments ?? [])
-            .filter((att) => Boolean(att.driveFileId) && (!att.uploadedByUid || att.uploadedByUid === user.uid)).length;
           return (
             <ShareDialog
               list={targetList}
               user={user}
-              driveAttachmentCount={driveAttCount}
-              onSyncDrivePermissions={() =>
-                syncListDrivePermissions({
-                  list: targetList,
-                  items: allItems,
-                  currentUid: user.uid,
-                  interactive: true,
-                })
-              }
               onInviteEmail={async (email) => {
                 await addDoc(collection(db, "lists", targetList.id, "shares"), {
                   email, role: "member", status: "invited", createdAt: serverTimestamp(),
                 });
-                // Silently grant Drive read access for existing attachments if Drive session is active
-                void syncListDrivePermissions({
-                  list: targetList,
-                  items: allItems,
-                  currentUid: user.uid,
-                  extraEmails: [email],
-                  interactive: false,
-                }).catch(() => {});
               }}
               onRemoveMember={async (uid) => {
                 await updateDoc(doc(db, 'lists', targetList.id), {

@@ -41,7 +41,6 @@ const SETTINGS_ENTRIES: { id: string; label: string; subtitle: string; keywords:
   { id: 'auto-hide-smart', label: 'Auto-hide empty smart lists', subtitle: 'Settings · Smart lists', keywords: 'settings smart lists hide empty sidebar' },
   { id: 'due-today-my-day', label: "Show 'Due Today' tasks in My Day", subtitle: 'Settings · Smart lists', keywords: 'settings smart lists my day due today' },
   { id: 'local-backup', label: 'Local Backup', subtitle: 'Settings · Data & Backups · Export / Import .zip / .json', keywords: 'settings data backup restore export import zip json' },
-  { id: 'google-drive', label: 'Google Drive Sync', subtitle: 'Settings · Data & Backups · Cloud backups & attachments', keywords: 'settings data google drive cloud sync backup restore' },
   { id: 'ics-export', label: 'One-time .ics Export', subtitle: 'Settings · Calendar & Live Feed', keywords: 'settings calendar ics ical export download' },
   { id: 'live-feed', label: 'Live Subscription (webcal)', subtitle: 'Settings · Calendar & Live Feed', keywords: 'settings calendar webcal ical live feed subscription sync' },
 ];

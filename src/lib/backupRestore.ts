@@ -6,7 +6,6 @@ export interface RestoredAttachment {
   size: number;
   type?: string;
   missing?: boolean;
-  driveFileId?: string;
 }
 
 const VALID_PRIORITIES = new Set<TaskPriority>(['p1', 'p2', 'p3', 'p4']);

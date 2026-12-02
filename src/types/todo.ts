@@ -140,7 +140,6 @@ export interface TodoItem {
     size: number;
     type?: string;
     missing?: boolean;
-    driveFileId?: string;
     uploadedByUid?: string;
   }[];
   category: CategoryColor | null;

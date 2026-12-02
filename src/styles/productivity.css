@@ -2737,7 +2737,7 @@
   }
 }
 
-/* TaskDetail Attachments & Google Drive Sync Card */
+/* TaskDetail Attachments */
 .detail-scroll-body > * {
   flex-shrink: 0;
 }
@@ -2760,70 +2760,6 @@
   width: auto !important;
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.detail-drive-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--color-border);
-  background: transparent;
-  color: var(--color-text-2);
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  line-height: 1.2;
-  white-space: nowrap;
-  flex-shrink: 0;
-  cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.detail-drive-pill:hover:not(:disabled) {
-  background: var(--color-hover, rgba(255, 255, 255, 0.08));
-  color: var(--color-text);
-  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border));
-}
-
-.detail-drive-pill:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.detail-drive-pill.connected {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.28);
-  color: #34d399;
-}
-
-.detail-drive-pill.connected:hover:not(:disabled) {
-  background: rgba(16, 185, 129, 0.18);
-  border-color: rgba(16, 185, 129, 0.45);
-  color: #6ee7b7;
-}
-
-:root[data-theme="light"] .detail-drive-pill.connected,
-:root[data-theme="glass-light"] .detail-drive-pill.connected {
-  background: rgba(16, 185, 129, 0.1);
-  border-color: rgba(16, 185, 129, 0.3);
-  color: #059669;
-}
-
-:root[data-theme="light"] .detail-drive-pill.connected:hover:not(:disabled),
-:root[data-theme="glass-light"] .detail-drive-pill.connected:hover:not(:disabled) {
-  background: rgba(16, 185, 129, 0.16);
-  color: #047857;
-}
-
-.detail-drive-pill-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  box-shadow: 0 0 6px currentColor;
-  flex-shrink: 0;
 }
 
 .detail-attachments-error {
@@ -2863,7 +2799,7 @@
   flex: 1;
 }
 
-/* Settings Modal — Polished Cards, Google Drive, Calendar & About */
+/* Settings Modal — Polished Cards, Calendar & About */
 .settings-section-group {
   display: flex;
   flex-direction: column;
@@ -2992,11 +2928,6 @@
   color: var(--color-accent, #8ab4f8);
 }
 
-.settings-card-icon-wrap.drive {
-  background: rgba(16, 185, 129, 0.14);
-  color: #34d399;
-}
-
 .settings-card-icon-wrap.calendar {
   background: rgba(99, 102, 241, 0.14);
   color: #818cf8;
@@ -3005,11 +2936,6 @@
 .settings-card-icon-wrap.feed {
   background: rgba(245, 158, 11, 0.14);
   color: #fbbf24;
-}
-
-:root[data-theme="light"] .settings-card-icon-wrap.drive,
-:root[data-theme="glass-light"] .settings-card-icon-wrap.drive {
-  color: #059669;
 }
 
 :root[data-theme="light"] .settings-card-icon-wrap.calendar,
@@ -3254,53 +3180,6 @@
   border: 1px solid rgba(245, 158, 11, 0.3);
   color: #fbbf24;
   font-size: 0.78rem;
-}
-
-.settings-drive-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 10px;
-  border-top: 1px solid var(--color-border);
-}
-
-.settings-drive-list-label {
-  font-size: 0.74rem;
-  font-weight: 650;
-  color: var(--color-text-2);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.settings-drive-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-2, rgba(255, 255, 255, 0.03));
-}
-
-.settings-drive-item-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.settings-drive-item-name {
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--color-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings-drive-item-meta {
-  font-size: 0.72rem;
-  color: var(--color-text-2);
-  margin-top: 2px;
 }
 
 .settings-feed-box {
