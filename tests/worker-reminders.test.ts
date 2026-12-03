@@ -4,6 +4,8 @@ import {
   isPermanentInvalidTokenError,
   processDueReminders,
   sendFcmToUser,
+  REMINDER_MAX_RETRY_ATTEMPTS,
+  REMINDER_MAX_AGE_MS,
   type Env,
 } from '../workers/reminder-cron/src/index';
 
@@ -695,6 +697,288 @@ describe('processDueReminders reliability', () => {
         { referenceValue: 'projects/demo-project/databases/(default)/documents/lists/list-1/items/task-2' },
       ],
       before: false,
+    });
+  });
+
+  it('caps the next retry time at the reminder expiration time', async () => {
+    const patches: Array<Record<string, unknown>> = [];
+
+    const expiresAtMs = 1_000_000 + REMINDER_MAX_AGE_MS;
+
+    // Only 10 seconds before expiration.
+    const nowMs = expiresAtMs - 10_000;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return Response.json({ access_token: 'tok' });
+        }
+
+        if (url.includes(':runQuery')) {
+          return Response.json([
+            makeItemDoc('task-near-expiration'),
+          ]);
+        }
+
+        if (url.includes('/private/settings')) {
+          return new Response('Unavailable', {
+            status: 503,
+          });
+        }
+
+        if (init?.method === 'PATCH') {
+          patches.push(
+            JSON.parse(String(init.body)).fields
+          );
+
+          return Response.json({});
+        }
+
+        throw new Error(`Unexpected fetch: ${url}`);
+      }
+    );
+
+    const result = await processDueReminders(
+      makeEnv(),
+      { nowMs }
+    );
+
+    expect(result).toMatchObject({
+      retried: 1,
+      skipped: 0,
+      sent: 0,
+    });
+
+    expect(patches[patches.length - 1]).toMatchObject({
+      reminderNotified: { booleanValue: false },
+
+      reminderStatus: { stringValue: 'retry' },
+
+      reminderNextRetryAtMs: {
+        integerValue: String(expiresAtMs),
+      },
+    });
+  });
+
+  it.each([
+    {
+      name: 'expired reminder',
+      attempts: 0,
+      nowMs: 1_000_000 + REMINDER_MAX_AGE_MS,
+      reason: 'REMINDER_EXPIRED',
+    },
+    {
+      name: 'retry limit already exceeded',
+      attempts: REMINDER_MAX_RETRY_ATTEMPTS,
+      nowMs: 2_000_000,
+      reason: 'MAX_RETRIES_EXCEEDED',
+    },
+  ])('permanently skips $name', async ({
+    attempts,
+    nowMs,
+    reason,
+  }) => {
+    const patches: Array<Record<string, unknown>> = [];
+
+    let settingsLookupCount = 0;
+    let tokenLookupCount = 0;
+    let fcmSendCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return Response.json({ access_token: 'tok' });
+        }
+
+        if (url.includes(':runQuery')) {
+          return Response.json([
+            makeItemDoc('task-terminal', {
+              reminderAttempts: {
+                integerValue: String(attempts),
+              },
+
+              // Even if the next retry is in the future,
+              // expired reminders should be finalized.
+              reminderNextRetryAtMs: {
+                integerValue: String(nowMs + 60_000),
+              },
+            }),
+          ]);
+        }
+
+        if (url.includes('/private/settings')) {
+          settingsLookupCount++;
+          return Response.json({ fields: {} });
+        }
+
+        if (url.includes('/fcmTokens')) {
+          tokenLookupCount++;
+          return Response.json({ documents: [] });
+        }
+
+        if (url.includes('messages:send')) {
+          fcmSendCount++;
+          return Response.json({ name: 'msg/1' });
+        }
+
+        if (init?.method === 'PATCH') {
+          patches.push(
+            JSON.parse(String(init.body)).fields
+          );
+
+          return Response.json({});
+        }
+
+        throw new Error(`Unexpected fetch: ${url}`);
+      }
+    );
+
+    const result = await processDueReminders(
+      makeEnv(),
+      { nowMs }
+    );
+
+    expect(result).toMatchObject({
+      checked: 1,
+      claimed: 1,
+      sent: 0,
+      delivered: 0,
+      retried: 0,
+      skipped: 1,
+    });
+
+    expect(settingsLookupCount).toBe(0);
+    expect(tokenLookupCount).toBe(0);
+    expect(fcmSendCount).toBe(0);
+
+    expect(patches[patches.length - 1]).toMatchObject({
+      reminderNotified: { booleanValue: true },
+      reminderStatus: { stringValue: 'skipped' },
+      reminderLastError: { stringValue: reason },
+      reminderNextRetryAtMs: { nullValue: null },
+    });
+  });
+
+  it.each([
+    'settings',
+    'token',
+    'fcm',
+  ])('stops after the eighth %s failure', async (failure) => {
+    const patches: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return Response.json({ access_token: 'tok' });
+        }
+
+        if (url.includes(':runQuery')) {
+          return Response.json([
+            makeItemDoc('task-last-attempt', {
+              reminderAttempts: {
+                integerValue: String(
+                  REMINDER_MAX_RETRY_ATTEMPTS - 1
+                ),
+              },
+            }),
+          ]);
+        }
+
+        if (url.includes('/private/settings')) {
+          if (failure === 'settings') {
+            return new Response('Unavailable', {
+              status: 503,
+            });
+          }
+
+          return Response.json({ fields: {} });
+        }
+
+        if (url.includes('/fcmTokens')) {
+          if (failure === 'token') {
+            return new Response('Unavailable', {
+              status: 503,
+            });
+          }
+
+          return Response.json({
+            documents: [
+              {
+                name: 'projects/demo-project/databases/(default)/documents/users/user-1/fcmTokens/tok-1',
+                fields: {
+                  token: { stringValue: 'fcm-1' },
+                },
+              },
+            ],
+          });
+        }
+
+        if (url.includes('messages:send')) {
+          return new Response('Unavailable', {
+            status: 503,
+          });
+        }
+
+        if (init?.method === 'PATCH') {
+          patches.push(
+            JSON.parse(String(init.body)).fields
+          );
+
+          return Response.json({});
+        }
+
+        throw new Error(`Unexpected fetch: ${url}`);
+      }
+    );
+
+    const result = await processDueReminders(
+      makeEnv(),
+      { nowMs: 2_000_000 }
+    );
+
+    expect(result).toMatchObject({
+      claimed: 1,
+      sent: 0,
+      delivered: 0,
+      retried: 0,
+      skipped: 1,
+    });
+
+    expect(patches[patches.length - 1]).toMatchObject({
+      reminderNotified: { booleanValue: true },
+
+      reminderStatus: { stringValue: 'skipped' },
+
+      reminderAttempts: {
+        integerValue: String(REMINDER_MAX_RETRY_ATTEMPTS),
+      },
+
+      reminderLastError: {
+        stringValue: 'MAX_RETRIES_EXCEEDED',
+      },
+
+      reminderNextRetryAtMs: { nullValue: null },
     });
   });
 });

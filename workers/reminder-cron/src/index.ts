@@ -7,8 +7,10 @@ export interface Env {
 
 /**
  * Reminder delivery state model (stored on each item document):
- * - reminderNotified: boolean (false while pending/claimed/retrying; true once delivered)
- * - reminderStatus: 'pending' | 'claimed' | 'delivered' | 'retry'
+ * - reminderNotified: boolean (true when delivered or permanently skipped)
+ * - reminderStatus: 'pending' | 'claimed' | 'delivered' | 'retry' | 'skipped'
+ * - Reminders expire one hour after reminderAtMs.
+ * - A maximum of eight failed processing attempts is allowed.
  * - reminderClaimedAtMs: number | null (lease acquisition time)
  * - reminderClaimExpiresAtMs: number | null (lease expiration; expired claims recover automatically)
  * - reminderAttempts: number (retry count)
@@ -25,6 +27,7 @@ export const REMINDER_LEASE_MS = 2 * 60 * 1000; // 2 minutes
 export const REMINDER_DEFAULT_PAGE_SIZE = 100;
 export const REMINDER_DEFAULT_MAX_BATCHES = 10;
 export const REMINDER_MAX_RETRY_ATTEMPTS = 8;
+export const REMINDER_MAX_AGE_MS = 60 * 60 * 1000;
 
 interface FirestoreFieldValue {
   stringValue?: string;
@@ -294,7 +297,11 @@ async function patchDocumentFields(
 async function skipClaimedReminder(
   accessToken: string,
   docName: string,
-  reason: 'LIST_MUTED' | 'NO_DEVICE_TOKENS',
+  reason:
+    | 'LIST_MUTED'
+    | 'NO_DEVICE_TOKENS'
+    | 'MAX_RETRIES_EXCEEDED'
+    | 'REMINDER_EXPIRED',
   updateTimePrecondition?: string
 ): Promise<Response> {
   return patchDocumentFields(
@@ -427,8 +434,32 @@ export async function processDueReminders(
         continue;
       }
 
-      const nextRetryAtMs = getNumericField(fields, 'reminderNextRetryAtMs');
-      if (nextRetryAtMs !== null && nextRetryAtMs > nowMs) {
+      const reminderAtMs =
+        getNumericField(fields, 'reminderAtMs');
+
+      const expiresAtMs =
+        reminderAtMs === null
+          ? nowMs
+          : reminderAtMs + REMINDER_MAX_AGE_MS;
+
+      const prevAttempts =
+        getNumericField(fields, 'reminderAttempts') ?? 0;
+
+      const expirationReason =
+        nowMs >= expiresAtMs
+          ? 'REMINDER_EXPIRED'
+          : prevAttempts >= REMINDER_MAX_RETRY_ATTEMPTS
+            ? 'MAX_RETRIES_EXCEEDED'
+            : null;
+
+      const nextRetryAtMs =
+        getNumericField(fields, 'reminderNextRetryAtMs');
+
+      if (
+        !expirationReason &&
+        nextRetryAtMs !== null &&
+        nextRetryAtMs > nowMs
+      ) {
         skippedCount++;
         continue;
       }
@@ -460,13 +491,121 @@ export async function processDueReminders(
 
       const text = fields.text?.stringValue || 'You have a scheduled task reminder.';
       const listId = fields.listId?.stringValue || '';
-      const prevAttempts = getNumericField(fields, 'reminderAttempts') ?? 0;
       const previouslyDelivered = new Set(getStringArrayField(fields, 'reminderDeliveredTokenIds'));
 
       // Use the claimed document version to avoid finalizing
       // a reminder that was edited while being processed.
       const claimedDoc =
         (await claimRes.json()) as FirestoreDocument;
+
+      if (expirationReason) {
+        const skipRes = await skipClaimedReminder(
+          accessToken,
+          doc.name,
+          expirationReason,
+          claimedDoc.updateTime
+        );
+
+        if (!skipRes.ok) {
+          logReminderEvent({
+            event: 'reminder_skip_failed',
+            taskId,
+            status: skipRes.status,
+          });
+
+          continue;
+        }
+
+        skippedCount++;
+
+        logReminderEvent({
+          event: 'reminder_skipped',
+          taskId,
+          reason: expirationReason,
+          attempts: prevAttempts,
+        });
+
+        continue;
+      }
+
+      const recordFailure = async (
+        reason: string,
+        deliveredTokenIds = Array.from(previouslyDelivered)
+      ): Promise<void> => {
+        const nextAttempts = prevAttempts + 1;
+
+        const terminalReason =
+          nowMs >= expiresAtMs
+            ? 'REMINDER_EXPIRED'
+            : nextAttempts >= REMINDER_MAX_RETRY_ATTEMPTS
+              ? 'MAX_RETRIES_EXCEEDED'
+              : null;
+
+        const nextRetryAtMs = Math.min(
+          nowMs + computeRetryBackoffMs(nextAttempts),
+          expiresAtMs
+        );
+
+        const patchRes = await patchDocumentFields(
+          accessToken,
+          doc.name,
+          {
+            reminderNotified: {
+              booleanValue: terminalReason !== null,
+            },
+
+            reminderStatus: {
+              stringValue: terminalReason ? 'skipped' : 'retry',
+            },
+
+            reminderClaimedAtMs: { nullValue: null },
+
+            reminderClaimExpiresAtMs: { nullValue: null },
+
+            reminderAttempts: {
+              integerValue: String(nextAttempts),
+            },
+
+            reminderNextRetryAtMs: terminalReason
+              ? { nullValue: null }
+              : { integerValue: String(nextRetryAtMs) },
+
+            reminderLastError: {
+              stringValue: terminalReason ?? reason,
+            },
+
+            reminderDeliveredTokenIds:
+              toFirestoreStringArray(deliveredTokenIds),
+          },
+          claimedDoc.updateTime
+        );
+
+        if (!patchRes.ok) {
+          logReminderEvent({
+            event: 'reminder_failure_update_failed',
+            taskId,
+            status: patchRes.status,
+          });
+
+          return;
+        }
+
+        if (terminalReason) {
+          skippedCount++;
+        } else {
+          retriedCount++;
+        }
+
+        logReminderEvent({
+          event: terminalReason
+            ? 'reminder_skipped'
+            : 'reminder_retry',
+          taskId,
+          reason: terminalReason ?? reason,
+          attempts: nextAttempts,
+          deliveredDevices: deliveredTokenIds.length,
+        });
+      };
 
       // Check the task owner's account-wide list preference.
       let listMuted: boolean;
@@ -478,42 +617,8 @@ export async function processDueReminders(
           ownerUid,
           listId
         );
-      } catch (err) {
-        const nextAttempts = prevAttempts + 1;
-
-        await patchDocumentFields(
-          accessToken,
-          doc.name,
-          {
-            reminderNotified: { booleanValue: false },
-            reminderStatus: { stringValue: 'retry' },
-            reminderClaimExpiresAtMs: { nullValue: null },
-
-            reminderAttempts: {
-              integerValue: String(nextAttempts),
-            },
-
-            reminderNextRetryAtMs: {
-              integerValue: String(
-                nowMs + computeRetryBackoffMs(nextAttempts)
-              ),
-            },
-
-            reminderLastError: {
-              stringValue: 'SETTINGS_LOOKUP_FAILED',
-            },
-          },
-          claimedDoc.updateTime
-        );
-
-        retriedCount++;
-
-        logReminderEvent({
-          event: 'reminder_retry',
-          taskId,
-          reason: 'SETTINGS_LOOKUP_FAILED',
-        });
-
+      } catch {
+        await recordFailure('SETTINGS_LOOKUP_FAILED');
         continue;
       }
 
@@ -548,36 +653,21 @@ export async function processDueReminders(
 
       let tokensRes: Response;
       try {
-        tokensRes = await fetch(`${firestoreBase}/users/${ownerUid}/fcmTokens`, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
+        tokensRes = await fetch(
+          `${firestoreBase}/users/${ownerUid}/fcmTokens`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        );
       } catch {
-        const nextAttempts = prevAttempts + 1;
-        await patchDocumentFields(accessToken, doc.name, {
-          reminderNotified: { booleanValue: false },
-          reminderStatus: { stringValue: 'retry' },
-          reminderClaimExpiresAtMs: { nullValue: null },
-          reminderAttempts: { integerValue: String(nextAttempts) },
-          reminderNextRetryAtMs: { integerValue: String(nowMs + computeRetryBackoffMs(nextAttempts)) },
-          reminderLastError: { stringValue: 'TOKEN_LOOKUP_NETWORK_ERROR' },
-        });
-        retriedCount++;
-        logReminderEvent({ event: 'reminder_retry', taskId, reason: 'TOKEN_LOOKUP_NETWORK_ERROR', attempts: nextAttempts });
+        await recordFailure('TOKEN_LOOKUP_NETWORK_ERROR');
         continue;
       }
 
       if (!tokensRes.ok) {
-        const nextAttempts = prevAttempts + 1;
-        await patchDocumentFields(accessToken, doc.name, {
-          reminderNotified: { booleanValue: false },
-          reminderStatus: { stringValue: 'retry' },
-          reminderClaimExpiresAtMs: { nullValue: null },
-          reminderAttempts: { integerValue: String(nextAttempts) },
-          reminderNextRetryAtMs: { integerValue: String(nowMs + computeRetryBackoffMs(nextAttempts)) },
-          reminderLastError: { stringValue: `TOKEN_LOOKUP_${tokensRes.status}` },
-        });
-        retriedCount++;
-        logReminderEvent({ event: 'reminder_retry', taskId, reason: `TOKEN_LOOKUP_${tokensRes.status}`, attempts: nextAttempts });
+        await recordFailure(`TOKEN_LOOKUP_${tokensRes.status}`);
         continue;
       }
 
@@ -679,24 +769,40 @@ export async function processDueReminders(
       }
 
       const deliveredList = Array.from(deliveredIds);
-      const nextAttempts = prevAttempts + 1;
 
-      if (deliveredList.length > 0 && (transientFailures === 0 || nextAttempts >= REMINDER_MAX_RETRY_ATTEMPTS)) {
-        await patchDocumentFields(accessToken, doc.name, {
-          reminderNotified: { booleanValue: true },
-          reminderStatus: { stringValue: 'delivered' },
-          reminderClaimExpiresAtMs: { nullValue: null },
-          reminderNextRetryAtMs: { nullValue: null },
-          reminderLastError: { nullValue: null },
-          reminderDeliveredTokenIds: toFirestoreStringArray(deliveredList),
-        });
-        deliveredCount++;
-        logReminderEvent({
-          event: 'reminder_delivered',
-          taskId,
-          deliveredDevices: deliveredList.length,
-          invalidTokensRemoved,
-        });
+      if (deliveredList.length > 0 && transientFailures === 0) {
+        const deliveredRes = await patchDocumentFields(
+          accessToken,
+          doc.name,
+          {
+            reminderNotified: { booleanValue: true },
+            reminderStatus: { stringValue: 'delivered' },
+            reminderClaimedAtMs: { nullValue: null },
+            reminderClaimExpiresAtMs: { nullValue: null },
+            reminderNextRetryAtMs: { nullValue: null },
+            reminderLastError: { nullValue: null },
+            reminderDeliveredTokenIds:
+              toFirestoreStringArray(deliveredList),
+          },
+          claimedDoc.updateTime
+        );
+
+        if (deliveredRes.ok) {
+          deliveredCount++;
+
+          logReminderEvent({
+            event: 'reminder_delivered',
+            taskId,
+            deliveredDevices: deliveredList.length,
+            invalidTokensRemoved,
+          });
+        } else {
+          logReminderEvent({
+            event: 'reminder_delivery_update_failed',
+            taskId,
+            status: deliveredRes.status,
+          });
+        }
       } else {
         const reason =
           deliveredList.length > 0
@@ -704,25 +810,8 @@ export async function processDueReminders(
             : transientFailures > 0
               ? lastFcmError || 'FCM_SEND_FAILED'
               : 'ALL_TOKENS_INVALID';
-        await patchDocumentFields(accessToken, doc.name, {
-          reminderNotified: { booleanValue: false },
-          reminderStatus: { stringValue: 'retry' },
-          reminderClaimExpiresAtMs: { nullValue: null },
-          reminderAttempts: { integerValue: String(nextAttempts) },
-          reminderNextRetryAtMs: { integerValue: String(nowMs + computeRetryBackoffMs(nextAttempts)) },
-          reminderLastError: { stringValue: reason },
-          reminderDeliveredTokenIds: toFirestoreStringArray(deliveredList),
-        });
-        retriedCount++;
-        logReminderEvent({
-          event: 'reminder_retry',
-          taskId,
-          reason,
-          attempts: nextAttempts,
-          deliveredDevices: deliveredList.length,
-          transientFailures,
-          invalidTokensRemoved,
-        });
+
+        await recordFailure(reason, deliveredList);
       }
     }
 
