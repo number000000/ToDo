@@ -138,12 +138,16 @@ export async function buildBackupArchive(params: {
     detail: `Building ZIP archive (${items.length} tasks, ${zipEntries.length} file${zipEntries.length === 1 ? '' : 's'})…`,
   });
 
+  const {
+    reminderNotifications: _ignored,
+    ...backupSettings
+  } = settings;
   const manifest: BackupManifestV2 = {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     version: '0.2.0',
     exportedAt: new Date().toISOString(),
     account,
-    settings,
+    settings: backupSettings,
     uiState,
     groups: groups.map((g) => ({ ...g })),
     lists: lists.map((l) => ({

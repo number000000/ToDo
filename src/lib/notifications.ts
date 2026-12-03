@@ -187,6 +187,17 @@ export async function requestAndEnableNotifications(
 export async function unregisterDevicePushToken(
   uid: string
 ): Promise<void> {
+  // Wait for any ongoing registration to finish first.
+  const pending = pendingRegistrations.get(uid);
+
+  if (pending) {
+    try {
+      await pending;
+    } catch {
+      // Continue with cleanup if registration failed.
+    }
+  }
+
   const tokenId = localStorage.getItem(TOKEN_ID_STORAGE_KEY);
 
   if (!tokenId) {
@@ -194,10 +205,18 @@ export async function unregisterDevicePushToken(
   }
 
   try {
-    await deleteDoc(doc(db, 'users', uid, 'fcmTokens', tokenId));
+    await deleteDoc(
+      doc(db, 'users', uid, 'fcmTokens', tokenId)
+    );
+
     localStorage.removeItem(TOKEN_ID_STORAGE_KEY);
   } catch (err) {
-    console.warn('[FCM] Failed to remove token from Firestore:', err);
+    console.warn(
+      '[FCM] Failed to remove token from Firestore:',
+      err
+    );
+
+    throw err;
   }
 }
 

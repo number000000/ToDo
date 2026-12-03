@@ -6,104 +6,177 @@ import { AppSettings, DEFAULT_SETTINGS } from '../components/SettingsModal';
 
 const SETTINGS_STORAGE_KEY = 'todo-settings';
 
+const DEVICE_NOTIFICATION_STORAGE_KEY =
+  'todo-reminder-notifications-enabled';
+
+// Remove the device-specific setting from account-wide settings.
+function getSyncableSettings(settings: Partial<AppSettings>) {
+  const {
+    reminderNotifications: _ignored,
+    ...syncable
+  } = settings;
+
+  return syncable;
+}
+
+function loadDeviceNotificationPreference(): boolean {
+  try {
+    return localStorage.getItem(
+      DEVICE_NOTIFICATION_STORAGE_KEY
+    ) === '1';
+  } catch {
+    return false;
+  }
+}
+
 function loadLocalSettings(): AppSettings {
+  let settings: AppSettings = { ...DEFAULT_SETTINGS };
+
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+
     if (raw) {
       const stored = JSON.parse(raw) as Partial<AppSettings>;
-      const merged = { ...DEFAULT_SETTINGS, ...stored };
-      if (!merged.themeModeExplicit && merged.themeMode === 'system') {
-        merged.themeMode = 'dark';
+
+      settings = {
+        ...DEFAULT_SETTINGS,
+        ...getSyncableSettings(stored),
+      };
+
+      if (
+        !settings.themeModeExplicit &&
+        settings.themeMode === 'system'
+      ) {
+        settings.themeMode = 'dark';
       }
-      return merged;
-    }
-    const legacyDark = localStorage.getItem('todo-dark');
-    if (legacyDark !== null) {
-      return { ...DEFAULT_SETTINGS, themeMode: legacyDark === '1' ? 'dark' : 'light' };
+    } else {
+      const legacyDark = localStorage.getItem('todo-dark');
+
+      if (legacyDark !== null) {
+        settings.themeMode =
+          legacyDark === '1' ? 'dark' : 'light';
+      }
     }
   } catch {
-    // ignore corrupt localStorage
+    // Ignore corrupt localStorage.
   }
-  return DEFAULT_SETTINGS;
+
+  return {
+    ...settings,
+    reminderNotifications: loadDeviceNotificationPreference(),
+  };
 }
 
 function saveLocalSettings(next: AppSettings): void {
   try {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify(getSyncableSettings(next))
+    );
+
+    localStorage.setItem(
+      DEVICE_NOTIFICATION_STORAGE_KEY,
+      next.reminderNotifications ? '1' : '0'
+    );
   } catch {
-    // ignore storage quota errors
+    // Ignore storage errors.
   }
 }
 
 export function useUserSettingsSync(user: User | null) {
-  const [appSettings, setAppSettings] = useState<AppSettings>(() => loadLocalSettings());
-  const settingsRef = useRef<AppSettings>(appSettings);
-  settingsRef.current = appSettings;
-  const lastRemoteJsonRef = useRef<string>('');
+  const [appSettings, setAppSettings] =
+    useState<AppSettings>(() => loadLocalSettings());
 
-  // Subscribe to Firestore private/settings doc for cross-device sync (settings, templates, saved filters)
+  const settingsRef = useRef<AppSettings>(appSettings);
+
   useEffect(() => {
     if (!user) return;
-    const settingsDocRef = doc(db, 'users', user.uid, 'private', 'settings');
+
+    const settingsDocRef = doc(
+      db, 'users', user.uid, 'private', 'settings'
+    );
+
     const unsub = onSnapshot(
       settingsDocRef,
       (snap) => {
         if (!snap.exists()) {
-          // Seed cloud settings from local device on first sign-in
-          const current = settingsRef.current;
           void setDoc(
             settingsDocRef,
             {
-              ...current,
+              ...getSyncableSettings(settingsRef.current),
               updatedAtMs: Date.now(),
             },
             { merge: true }
-          ).catch(() => {
-            // ignore offline/rules errors
-          });
+          ).catch(() => {});
+
           return;
         }
-        const data = snap.data() as Partial<AppSettings> & { updatedAtMs?: number };
+
+        const data = snap.data() as Partial<AppSettings> & {
+          updatedAtMs?: number;
+        };
+
         const { updatedAtMs: _ignored, ...rest } = data;
-        const merged: AppSettings = { ...DEFAULT_SETTINGS, ...rest };
-        const serialized = JSON.stringify(merged);
-        if (serialized === lastRemoteJsonRef.current) return;
-        lastRemoteJsonRef.current = serialized;
+
+        const merged: AppSettings = {
+          ...DEFAULT_SETTINGS,
+          ...getSyncableSettings(rest),
+
+          // Preserve this device's preference.
+          reminderNotifications:
+            settingsRef.current.reminderNotifications,
+        };
+
+        settingsRef.current = merged;
         saveLocalSettings(merged);
         setAppSettings(merged);
       },
       () => {
-        // Fallback silently to localStorage if offline or rules not yet deployed
+        // Fall back to local settings.
       }
     );
+
     return () => unsub();
   }, [user]);
 
   const updateAppSettings = useCallback(
     (patch: Partial<AppSettings>) => {
-      setAppSettings((prev) => {
-        const next: AppSettings = { ...prev, ...patch };
-        if ('themeMode' in patch && !('themeModeExplicit' in patch)) {
-          next.themeModeExplicit = true;
-        }
-        const serialized = JSON.stringify(next);
-        lastRemoteJsonRef.current = serialized;
-        saveLocalSettings(next);
-        if (user) {
-          const settingsDocRef = doc(db, 'users', user.uid, 'private', 'settings');
-          void setDoc(
-            settingsDocRef,
-            {
-              ...next,
-              updatedAtMs: Date.now(),
-            },
-            { merge: true }
-          ).catch(() => {
-            // ignore offline write errors; Firestore persistence queues writes
-          });
-        }
-        return next;
-      });
+      const next: AppSettings = {
+        ...settingsRef.current,
+        ...patch,
+      };
+
+      const syncablePatch = getSyncableSettings(patch);
+
+      if (
+        'themeMode' in patch &&
+        !('themeModeExplicit' in patch)
+      ) {
+        next.themeModeExplicit = true;
+        syncablePatch.themeModeExplicit = true;
+      }
+
+      settingsRef.current = next;
+      saveLocalSettings(next);
+      setAppSettings(next);
+
+      // A device-only change does not require a Firestore write.
+      if (user && Object.keys(syncablePatch).length > 0) {
+        const settingsDocRef = doc(
+          db, 'users', user.uid, 'private', 'settings'
+        );
+
+        void setDoc(
+          settingsDocRef,
+          {
+            ...syncablePatch,
+            updatedAtMs: Date.now(),
+          },
+          { merge: true }
+        ).catch(() => {
+          // Ignore offline write errors.
+        });
+      }
     },
     [user]
   );

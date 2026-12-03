@@ -40,7 +40,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   addNewTasksOnTop: false,
   moveStarredToTop: true,
   playCompletionSound: true,
-  reminderNotifications: true,
+  reminderNotifications: false,
   themeMode: 'dark',
   themeModeExplicit: false,
   smartImportant: true,

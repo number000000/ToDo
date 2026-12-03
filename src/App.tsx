@@ -97,7 +97,6 @@ import {
   notifyListCollaborators,
   registerDevicePushToken,
   requestAndEnableNotifications,
-  showLocalNotification,
   subscribeForegroundMessages,
   unregisterDevicePushToken,
 } from './lib/notifications';
@@ -607,28 +606,82 @@ export function App() {
   }, [printOptions]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const { appSettings, updateAppSettings: syncUpdateAppSettings } = useUserSettingsSync(user);
+
+  const notificationToggleBusyRef = useRef(false);
+
   const updateAppSettings = (patch: Partial<AppSettings>) => {
-    syncUpdateAppSettings(patch);
+    const { reminderNotifications, ...otherSettings } = patch;
+
+    if (Object.keys(otherSettings).length > 0) {
+      syncUpdateAppSettings(otherSettings);
+    }
+
     if (patch.themeMode !== undefined) {
       const isDark =
         patch.themeMode === 'dark' ||
         patch.themeMode === 'glass-dark' ||
-        (patch.themeMode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        (
+          patch.themeMode === 'system' &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches
+        );
+
       setDarkMode(isDark);
       localStorage.setItem('todo-dark', isDark ? '1' : '0');
     }
+
     if (patch.playCompletionSound !== undefined) {
       setSoundEnabled(patch.playCompletionSound);
-      localStorage.setItem('todo-sound', patch.playCompletionSound ? '1' : '0');
+
+      localStorage.setItem(
+        'todo-sound',
+        patch.playCompletionSound ? '1' : '0'
+      );
     }
-    if (patch.reminderNotifications !== undefined && user) {
-      if (patch.reminderNotifications) {
-        void requestAndEnableNotifications(user.uid);
-      } else {
-        void unregisterDevicePushToken(user.uid);
-      }
+
+    if (
+      reminderNotifications !== undefined &&
+      user &&
+      !notificationToggleBusyRef.current
+    ) {
+      notificationToggleBusyRef.current = true;
+
+      const uid = user.uid;
+
+      void (async () => {
+        try {
+          if (reminderNotifications) {
+            const status =
+              await requestAndEnableNotifications(uid);
+
+            if (status === 'granted') {
+              syncUpdateAppSettings({
+                reminderNotifications: true,
+              });
+            } else {
+              showClipboardToast(
+                'Unable to enable reminder notifications'
+              );
+            }
+          } else {
+            await unregisterDevicePushToken(uid);
+
+            syncUpdateAppSettings({
+              reminderNotifications: false,
+            });
+          }
+        } catch (err) {
+          console.warn('Notification preference update failed:', err);
+
+          showClipboardToast(
+            'Failed to update reminder notifications'
+          );
+        } finally {
+          notificationToggleBusyRef.current = false;
+        }
+      })();
     }
   };
+
   const mutedListIdsRef = useRef<string[]>(appSettings.mutedListIds ?? []);
   mutedListIdsRef.current = appSettings.mutedListIds ?? [];
   const isListMuted = (listId: string) => mutedListIdsRef.current.includes(listId);
@@ -1312,87 +1365,37 @@ const [gridEditText, setGridEditText] = useState('');
     });
   }, []);
 
-  const notifiedLocalRef = useRef<Set<string>>(new Set());
-
-  const ensureNotificationPermission = async () => {
-    if (typeof Notification === 'undefined') return;
-    if (Notification.permission === 'default') {
-      try {
-        const perm = await Notification.requestPermission();
-        if (perm === 'granted' && user) {
-          void registerDevicePushToken(user.uid);
-        }
-      } catch {
-        // ignore permission prompt errors
-      }
-    } else if (Notification.permission === 'granted' && user) {
-      void registerDevicePushToken(user.uid);
-    }
-  };
-
-  useEffect(() => {
-    if (addReminderAtMs) {
-      void ensureNotificationPermission();
-    }
-  }, [addReminderAtMs]);
-
   useEffect(() => {
     if (!user || !appSettings.reminderNotifications) return;
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      void registerDevicePushToken(user.uid);
+
+    if (
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      void registerDevicePushToken(user.uid).catch((err) => {
+        console.warn('FCM initialization failed:', err);
+      });
     }
+
     let unsubscribe = () => {};
     let cancelled = false;
-    void subscribeForegroundMessages((listId) => isListMuted(listId)).then((fn) => {
-      if (cancelled) fn();
-      else unsubscribe = fn;
-    });
+
+    void subscribeForegroundMessages(
+      (listId) => isListMuted(listId)
+    )
+      .then((fn) => {
+        if (cancelled) fn();
+        else unsubscribe = fn;
+      })
+      .catch((err) => {
+        console.warn('FCM subscription failed:', err);
+      });
+
     return () => {
       cancelled = true;
       unsubscribe();
     };
   }, [user, appSettings.reminderNotifications]);
-
-  useEffect(() => {
-    if (!user || !appSettings.reminderNotifications) return;
-    const checkDueReminders = () => {
-      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-      const now = Date.now();
-      for (const item of allItems) {
-        if (
-          !item.done &&
-          !item.deletedAtMs &&
-          !item.reminderNotified &&
-          item.reminderAtMs &&
-          item.reminderAtMs <= now &&
-          !isListMuted(item.listId) &&
-          !notifiedLocalRef.current.has(item.id)
-        ) {
-          notifiedLocalRef.current.add(item.id);
-          void showLocalNotification('Task Reminder', item.text, item.id);
-          void updateDoc(doc(db, 'lists', item.listId, 'items', item.id), {
-            reminderNotified: true,
-            reminderStatus: 'delivered',
-            reminderClaimExpiresAtMs: null,
-            reminderNextRetryAtMs: null,
-            reminderLastError: null,
-          }).catch(() => {});
-        }
-      }
-    };
-    checkDueReminders();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        checkDueReminders();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    const timer = window.setInterval(checkDueReminders, 10_000);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.clearInterval(timer);
-    };
-  }, [user, appSettings.reminderNotifications, allItems]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -2640,9 +2643,6 @@ const [gridEditText, setGridEditText] = useState('');
     patch: Partial<TodoItem>,
     options?: { skipUndo?: boolean }
   ) => {
-    if (patch.reminderAtMs) {
-      void ensureNotificationPermission();
-    }
     const prevPatch: Partial<TodoItem> = {};
     for (const key of Object.keys(patch) as (keyof TodoItem)[]) {
       (prevPatch as Record<string, unknown>)[key] = item[key] ?? null;
@@ -3490,7 +3490,12 @@ const [gridEditText, setGridEditText] = useState('');
       }
 
       if (manifest.settings && typeof manifest.settings === 'object') {
-        updateAppSettings(manifest.settings);
+        const {
+          reminderNotifications: _ignored,
+          ...restoredSettings
+        } = manifest.settings;
+
+        updateAppSettings(restoredSettings);
       }
 
       try {
