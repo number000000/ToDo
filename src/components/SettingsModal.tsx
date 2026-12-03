@@ -150,6 +150,56 @@ export function SettingsModal({
   const [preflight, setPreflight] = useState<ParsedBackupPackage | null>(null);
   const [importMode, setImportMode] = useState<BackupImportMode>('copy');
   const [backupFeedback, setBackupFeedback] = useState<{ kind: 'success' | 'error'; text: string; warnings?: string[] } | null>(null);
+  const [notificationPermission, setNotificationPermission] =
+    useState<NotificationPermission | null>(() =>
+      typeof Notification !== 'undefined'
+        ? Notification.permission
+        : null
+    );
+
+  useEffect(() => {
+    if (!isNotificationApiSupported()) return;
+
+    const refreshPermission = () => {
+      setNotificationPermission(Notification.permission);
+    };
+
+    let permissionStatus: PermissionStatus | undefined;
+    let cancelled = false;
+
+    void navigator.permissions
+      ?.query({ name: 'notifications' })
+      .then((status) => {
+        if (cancelled) return;
+
+        permissionStatus = status;
+        status.addEventListener('change', refreshPermission);
+        refreshPermission();
+      })
+      .catch(() => {});
+
+    window.addEventListener('focus', refreshPermission);
+    document.addEventListener(
+      'visibilitychange',
+      refreshPermission
+    );
+
+    return () => {
+      cancelled = true;
+
+      permissionStatus?.removeEventListener(
+        'change',
+        refreshPermission
+      );
+
+      window.removeEventListener('focus', refreshPermission);
+
+      document.removeEventListener(
+        'visibilitychange',
+        refreshPermission
+      );
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -252,16 +302,44 @@ export function SettingsModal({
           <SettingBlock id="completion-sound" highlighted={highlightedSettingId === 'completion-sound'} label="Play completion sound">
             <Toggle label="Play completion sound" checked={settings.playCompletionSound} onChange={(v) => onUpdateSettings({ playCompletionSound: v })} />
           </SettingBlock>
-          <SettingBlock id="reminder-notifications" highlighted={highlightedSettingId === 'reminder-notifications'} label="Turn on reminder notifications">
-            <Toggle label="Turn on reminder notifications" checked={settings.reminderNotifications} onChange={(v) => onUpdateSettings({ reminderNotifications: v })} />
-            {settings.reminderNotifications && isIosNonStandalone() && (
-              <div style={{ fontSize: '0.78rem', color: 'var(--color-text-2)', marginTop: '6px' }}>
-                On iPhone/iPad, install this app via Share → Add to Home Screen to receive push notifications.
+          <SettingBlock
+            id="reminder-notifications"
+            highlighted={highlightedSettingId === 'reminder-notifications'}
+            label="Turn on reminder notifications"
+          >
+            <Toggle
+              label="Turn on reminder notifications"
+              checked={settings.reminderNotifications}
+              onChange={(v) =>
+                onUpdateSettings({ reminderNotifications: v })
+              }
+            />
+
+            {isIosNonStandalone() && (
+              <div
+                style={{
+                  fontSize: '0.78rem',
+                  color: 'var(--color-text-2)',
+                  marginTop: '6px',
+                }}
+              >
+                On iPhone/iPad, install this app via Share →
+                Add to Home Screen to receive push notifications.
               </div>
             )}
-            {settings.reminderNotifications && isNotificationApiSupported() && Notification.permission === 'denied' && (
-              <div style={{ fontSize: '0.78rem', color: '#ef4444', marginTop: '6px' }}>
-                Notifications are blocked in your browser or OS settings. Allow them for this site to receive reminders.
+
+            {notificationPermission === 'denied' && (
+              <div
+                style={{
+                  fontSize: '0.78rem',
+                  color: '#ef4444',
+                  marginTop: '6px',
+                  lineHeight: 1.5,
+                }}
+              >
+                Notifications are blocked in your browser or device
+                settings. Allow notifications for this app, then
+                return here and turn on reminder notifications.
               </div>
             )}
           </SettingBlock>

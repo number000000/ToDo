@@ -157,6 +157,10 @@ export async function requestAndEnableNotifications(
 ): Promise<NotificationSetupStatus> {
   if (!isNotificationApiSupported()) return 'unsupported';
 
+  if (Notification.permission === 'denied') {
+    return 'denied';
+  }
+
   const permission =
     Notification.permission === 'granted'
       ? 'granted'

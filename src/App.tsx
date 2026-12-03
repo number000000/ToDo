@@ -653,15 +653,27 @@ export function App() {
             const status =
               await requestAndEnableNotifications(uid);
 
-            if (status === 'granted') {
-              syncUpdateAppSettings({
-                reminderNotifications: true,
-              });
-            } else {
-              showClipboardToast(
-                'Unable to enable reminder notifications'
-              );
-            }
+              if (status === 'granted') {
+                syncUpdateAppSettings({
+                  reminderNotifications: true,
+                });
+              } else if (status === 'denied') {
+                showClipboardToast(
+                  'Notifications are blocked. Allow notifications in your browser or device settings, then try again.'
+                );
+              } else if (status === 'default') {
+                showClipboardToast(
+                  'Notification permission was not granted.'
+                );
+              } else if (status === 'unsupported') {
+                showClipboardToast(
+                  'Notification setup is unavailable on this device.'
+                );
+              } else if (status === 'missing-vapid') {
+                showClipboardToast(
+                  'Push notification configuration is missing.'
+                );
+              }
           } else {
             await unregisterDevicePushToken(uid);
 
