@@ -123,7 +123,7 @@ export interface TodoItem {
   dueDate: string | null;   // YYYY-MM-DD
   reminderAtMs?: number | null;
   reminderNotified?: boolean;
-  reminderStatus?: 'pending' | 'claimed' | 'delivered' | 'retry' | null;
+  reminderStatus?: 'pending' | 'claimed' | 'delivered' | 'retry' | 'skipped' | null;
   reminderClaimedAtMs?: number | null;
   reminderClaimExpiresAtMs?: number | null;
   reminderAttempts?: number;

@@ -116,6 +116,49 @@ function getStringArrayField(fields: Record<string, FirestoreFieldValue>, key: s
   return values.map((v) => v.stringValue).filter((s): s is string => Boolean(s));
 }
 
+async function isListMutedForUser(
+  accessToken: string,
+  projectId: string,
+  uid: string,
+  listId: string
+): Promise<boolean> {
+  if (!listId) return false;
+
+  const firestoreBase =
+    `https://firestore.googleapis.com/v1/projects/${projectId}` +
+    `/databases/(default)/documents`;
+
+  const settingsRes = await fetch(
+    `${firestoreBase}/users/${uid}/private/settings`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+
+  // Users without a settings document have no muted lists.
+  if (settingsRes.status === 404) {
+    return false;
+  }
+
+  if (!settingsRes.ok) {
+    throw new Error(
+      `SETTINGS_LOOKUP_${settingsRes.status}`
+    );
+  }
+
+  const settingsDoc =
+    (await settingsRes.json()) as FirestoreDocument;
+
+  const mutedListIds = getStringArrayField(
+    settingsDoc.fields ?? {},
+    'mutedListIds'
+  );
+
+  return mutedListIds.includes(listId);
+}
+
 function toFirestoreStringArray(values: string[]): FirestoreFieldValue {
   return {
     arrayValue: {
@@ -246,6 +289,27 @@ async function patchDocumentFields(
     },
     body: JSON.stringify({ fields }),
   });
+}
+
+async function skipClaimedReminder(
+  accessToken: string,
+  docName: string,
+  reason: 'LIST_MUTED' | 'NO_DEVICE_TOKENS',
+  updateTimePrecondition?: string
+): Promise<Response> {
+  return patchDocumentFields(
+    accessToken,
+    docName,
+    {
+      reminderNotified: { booleanValue: true },
+      reminderStatus: { stringValue: 'skipped' },
+      reminderClaimedAtMs: { nullValue: null },
+      reminderClaimExpiresAtMs: { nullValue: null },
+      reminderNextRetryAtMs: { nullValue: null },
+      reminderLastError: { stringValue: reason },
+    },
+    updateTimePrecondition
+  );
 }
 
 export async function processDueReminders(
@@ -399,6 +463,89 @@ export async function processDueReminders(
       const prevAttempts = getNumericField(fields, 'reminderAttempts') ?? 0;
       const previouslyDelivered = new Set(getStringArrayField(fields, 'reminderDeliveredTokenIds'));
 
+      // Use the claimed document version to avoid finalizing
+      // a reminder that was edited while being processed.
+      const claimedDoc =
+        (await claimRes.json()) as FirestoreDocument;
+
+      // Check the task owner's account-wide list preference.
+      let listMuted: boolean;
+
+      try {
+        listMuted = await isListMutedForUser(
+          accessToken,
+          projectId,
+          ownerUid,
+          listId
+        );
+      } catch (err) {
+        const nextAttempts = prevAttempts + 1;
+
+        await patchDocumentFields(
+          accessToken,
+          doc.name,
+          {
+            reminderNotified: { booleanValue: false },
+            reminderStatus: { stringValue: 'retry' },
+            reminderClaimExpiresAtMs: { nullValue: null },
+
+            reminderAttempts: {
+              integerValue: String(nextAttempts),
+            },
+
+            reminderNextRetryAtMs: {
+              integerValue: String(
+                nowMs + computeRetryBackoffMs(nextAttempts)
+              ),
+            },
+
+            reminderLastError: {
+              stringValue: 'SETTINGS_LOOKUP_FAILED',
+            },
+          },
+          claimedDoc.updateTime
+        );
+
+        retriedCount++;
+
+        logReminderEvent({
+          event: 'reminder_retry',
+          taskId,
+          reason: 'SETTINGS_LOOKUP_FAILED',
+        });
+
+        continue;
+      }
+
+      if (listMuted) {
+        const skipRes = await skipClaimedReminder(
+          accessToken,
+          doc.name,
+          'LIST_MUTED',
+          claimedDoc.updateTime
+        );
+
+        if (!skipRes.ok) {
+          logReminderEvent({
+            event: 'reminder_skip_failed',
+            taskId,
+            status: skipRes.status,
+          });
+
+          continue;
+        }
+
+        skippedCount++;
+
+        logReminderEvent({
+          event: 'reminder_skipped',
+          taskId,
+          reason: 'LIST_MUTED',
+        });
+
+        continue;
+      }
+
       let tokensRes: Response;
       try {
         tokensRes = await fetch(`${firestoreBase}/users/${ownerUid}/fcmTokens`, {
@@ -440,17 +587,31 @@ export async function processDueReminders(
 
       const tokenDocs = (tokensData.documents ?? []).filter((td) => Boolean(td.fields?.token?.stringValue));
       if (tokenDocs.length === 0) {
-        const nextAttempts = prevAttempts + 1;
-        await patchDocumentFields(accessToken, doc.name, {
-          reminderNotified: { booleanValue: false },
-          reminderStatus: { stringValue: 'retry' },
-          reminderClaimExpiresAtMs: { nullValue: null },
-          reminderAttempts: { integerValue: String(nextAttempts) },
-          reminderNextRetryAtMs: { integerValue: String(nowMs + computeRetryBackoffMs(nextAttempts)) },
-          reminderLastError: { stringValue: 'NO_DEVICE_TOKENS' },
+        const skipRes = await skipClaimedReminder(
+          accessToken,
+          doc.name,
+          'NO_DEVICE_TOKENS',
+          claimedDoc.updateTime
+        );
+
+        if (!skipRes.ok) {
+          logReminderEvent({
+            event: 'reminder_skip_failed',
+            taskId,
+            status: skipRes.status,
+          });
+
+          continue;
+        }
+
+        skippedCount++;
+
+        logReminderEvent({
+          event: 'reminder_skipped',
+          taskId,
+          reason: 'NO_DEVICE_TOKENS',
         });
-        retriedCount++;
-        logReminderEvent({ event: 'reminder_retry', taskId, reason: 'NO_DEVICE_TOKENS', attempts: nextAttempts });
+
         continue;
       }
 
@@ -661,6 +822,30 @@ async function sendFcmToUser(
   uid: string,
   dataPayload: Record<string, string>
 ): Promise<number> {
+  const listId = dataPayload.listId;
+
+  if (listId) {
+    try {
+      const muted = await isListMutedForUser(
+        accessToken,
+        projectId,
+        uid,
+        listId
+      );
+
+      if (muted) {
+        return 0;
+      }
+    } catch (err) {
+      console.warn(
+        'Unable to check recipient notification preferences:',
+        err
+      );
+
+      return 0;
+    }
+  }
+  
   const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
   const tokensRes = await fetch(`${firestoreBase}/users/${uid}/fcmTokens`, {
     headers: { Authorization: `Bearer ${accessToken}` },
