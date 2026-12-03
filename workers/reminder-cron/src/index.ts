@@ -29,6 +29,239 @@ export const REMINDER_DEFAULT_MAX_BATCHES = 10;
 export const REMINDER_MAX_RETRY_ATTEMPTS = 8;
 export const REMINDER_MAX_AGE_MS = 60 * 60 * 1000;
 
+export function getDailyDueWindow(
+  nowMs: number,
+  time: string,
+  timeZone: string
+): {
+  date: string;
+  expiresAtMs: number;
+} | null {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+    return null;
+  }
+
+  if (!timeZone) return null;
+
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+
+    const getParts = (ms: number) => {
+      const parts = formatter.formatToParts(new Date(ms));
+
+      const get = (type: string) =>
+        parts.find((p) => p.type === type)?.value ?? '';
+
+      return {
+        date: `${get('year')}-${get('month')}-${get('day')}`,
+        time: `${get('hour')}:${get('minute')}`,
+        minutes: Number(get('hour')) * 60 + Number(get('minute')),
+      };
+    };
+
+    const minuteStart = Math.floor(nowMs / 60_000) * 60_000;
+    const current = getParts(minuteStart);
+
+    const [hour, minute] = time.split(':').map(Number);
+    const scheduledMinutes = hour * 60 + minute;
+
+    const elapsedMinutes =
+      current.minutes - scheduledMinutes;
+
+    let scheduledAtMs: number | null = null;
+
+    // Normal case: derive the scheduled instant directly.
+    if (elapsedMinutes >= 0 && elapsedMinutes < 60) {
+      const candidate =
+        minuteStart - elapsedMinutes * 60_000;
+
+      const parts = getParts(candidate);
+
+      if (parts.date === current.date && parts.time === time) {
+        scheduledAtMs = candidate;
+      }
+    }
+
+    // Handle a clock change during the preceding hour.
+    if (scheduledAtMs === null) {
+      const earlier = getParts(minuteStart - 59 * 60_000);
+
+      if (
+        earlier.date === current.date &&
+        current.minutes - earlier.minutes !== 59
+      ) {
+        for (let i = 59; i >= 0; i--) {
+          const candidate = minuteStart - i * 60_000;
+          const parts = getParts(candidate);
+
+          if (
+            parts.date === current.date &&
+            parts.time === time
+          ) {
+            scheduledAtMs = candidate;
+            break;
+          }
+        }
+      }
+    }
+
+    if (scheduledAtMs === null) return null;
+
+    const expiresAtMs = Math.min(
+      scheduledAtMs + REMINDER_MAX_AGE_MS,
+      minuteStart + (1440 - current.minutes) * 60_000
+    );
+
+    if (nowMs >= expiresAtMs) return null;
+
+    return {
+      date: current.date,
+      expiresAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function hasTasksDueToday(
+  accessToken: string,
+  projectId: string,
+  uid: string,
+  today: string,
+  mutedListIds: string[]
+): Promise<boolean> {
+  const base =
+    `https://firestore.googleapis.com/v1/projects/${projectId}` +
+    '/databases/(default)/documents';
+
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': 'application/json',
+  };
+
+  const muted = new Set(mutedListIds);
+  const membershipCache = new Map<string, boolean>();
+
+  for (const field of ['ownerUid', 'assignedTo']) {
+    const res = await fetch(`${base}:runQuery`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [
+            {
+              collectionId: 'items',
+              allDescendants: true,
+            },
+          ],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                {
+                  fieldFilter: {
+                    field: { fieldPath: field },
+                    op: 'EQUAL',
+                    value: { stringValue: uid },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'done' },
+                    op: 'EQUAL',
+                    value: { booleanValue: false },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'dueDate' },
+                    op: 'EQUAL',
+                    value: { stringValue: today },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`DAILY_TASK_LOOKUP_${res.status}`);
+    }
+
+    const rows =
+      (await res.json()) as FirestoreRunQueryRow[];
+
+    for (const row of rows) {
+      const task = row.document;
+      if (!task) continue;
+
+      const fields = task.fields ?? {};
+
+      if (getNumericField(fields, 'deletedAtMs') !== null) {
+        continue;
+      }
+
+      const match = task.name.match(
+        /\/lists\/([^/]+)\/items\/[^/]+$/
+      );
+
+      if (!match) continue;
+
+      const listId = match[1];
+
+      if (muted.has(listId)) continue;
+
+      let accessible = membershipCache.get(listId);
+
+      if (accessible === undefined) {
+        const listRes = await fetch(
+          `${base}/lists/${encodeURIComponent(listId)}`,
+          { headers }
+        );
+
+        if (listRes.status === 404) {
+          membershipCache.set(listId, false);
+          continue;
+        }
+
+        if (!listRes.ok) {
+          throw new Error(
+            `DAILY_LIST_LOOKUP_${listRes.status}`
+          );
+        }
+
+        const list =
+          (await listRes.json()) as FirestoreDocument;
+
+        const listFields = list.fields ?? {};
+
+        accessible =
+          listFields.ownerUid?.stringValue === uid ||
+          getStringArrayField(
+            listFields,
+            'memberUids'
+          ).includes(uid);
+
+        membershipCache.set(listId, accessible);
+      }
+
+      if (accessible) return true;
+    }
+  }
+
+  return false;
+}
+
 interface FirestoreFieldValue {
   stringValue?: string;
   booleanValue?: boolean;
@@ -1216,9 +1449,386 @@ export async function handleIcalFeedRequest(request: Request, env: Env): Promise
   });
 }
 
+export async function processDailyDueNotifications(
+  env: Env,
+  nowMs?: number
+): Promise<void> {
+  const clock = () => nowMs ?? Date.now();
+
+  const accessToken = await getGoogleAccessToken(env);
+  const projectId = env.FIREBASE_PROJECT_ID;
+
+  const base =
+    `https://firestore.googleapis.com/v1/projects/${projectId}` +
+    '/databases/(default)/documents';
+
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': 'application/json',
+  };
+
+  // Find accounts that have enabled daily notifications.
+  const settingsRes = await fetch(`${base}:runQuery`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [
+          {
+            collectionId: 'private',
+            allDescendants: true,
+          },
+        ],
+        where: {
+          fieldFilter: {
+            field: {
+              fieldPath: 'dailyDueNotifications',
+            },
+            op: 'EQUAL',
+            value: {
+              booleanValue: true,
+            },
+          },
+        },
+      },
+    }),
+  });
+
+  if (!settingsRes.ok) {
+    throw new Error(
+      `DAILY_SETTINGS_LOOKUP_${settingsRes.status}`
+    );
+  }
+
+  const rows =
+    (await settingsRes.json()) as FirestoreRunQueryRow[];
+
+  for (const row of rows) {
+    const settings = row.document;
+    if (!settings) continue;
+
+    const match = settings.name.match(
+      /\/users\/([^/]+)\/private\/settings$/
+    );
+
+    if (!match) continue;
+
+    const uid = match[1];
+    const fields = settings.fields ?? {};
+
+    const time =
+      fields.dailyDueNotificationTime?.stringValue ??
+      '09:00';
+
+    const timeZone =
+      fields.dailyDueNotificationTimeZone?.stringValue ??
+      '';
+
+    const dueWindow = getDailyDueWindow(
+      clock(),
+      time,
+      timeZone
+    );
+
+    if (!dueWindow) continue;
+
+    try {
+      const date = dueWindow.date;
+      const markerId = `daily-due-${date}`;
+
+      const markerUrl =
+        `${base}/users/${uid}/private/${markerId}`;
+
+      const markerRes = await fetch(
+        markerUrl,
+        { headers }
+      );
+
+      let existing: FirestoreDocument | null = null;
+
+      if (markerRes.ok) {
+        existing =
+          (await markerRes.json()) as FirestoreDocument;
+      } else if (markerRes.status !== 404) {
+        throw new Error(
+          `DAILY_MARKER_LOOKUP_${markerRes.status}`
+        );
+      }
+
+      const existingFields = existing?.fields ?? {};
+
+      const status =
+        existingFields.status?.stringValue;
+
+      if (status === 'done' || status === 'skipped') {
+        continue;
+      }
+
+      const claimExpiresAtMs =
+        getNumericField(existingFields, 'claimExpiresAtMs');
+
+      if (
+        status === 'claimed' &&
+        claimExpiresAtMs !== null &&
+        claimExpiresAtMs > clock()
+      ) {
+        continue;
+      }
+
+      const nextRetryAtMs =
+        getNumericField(existingFields, 'nextRetryAtMs');
+
+      if (
+        nextRetryAtMs !== null &&
+        nextRetryAtMs > clock()
+      ) {
+        continue;
+      }
+
+      const attempts =
+        getNumericField(existingFields, 'attempts') ?? 0;
+
+      if (attempts >= REMINDER_MAX_RETRY_ATTEMPTS) {
+        continue;
+      }
+
+      if (clock() >= dueWindow.expiresAtMs) {
+        continue;
+      }
+
+      const claimFields: Record<
+        string,
+        FirestoreFieldValue
+      > = {
+        status: { stringValue: 'claimed' },
+
+        claimExpiresAtMs: {
+          integerValue: String(clock() + REMINDER_LEASE_MS),
+        },
+      };
+
+      // Claim the daily notification atomically.
+      const claimRes = existing
+        ? await patchDocumentFields(
+            accessToken,
+            existing.name,
+            claimFields,
+            existing.updateTime
+          )
+        : await fetch(
+            `${base}/users/${uid}/private?documentId=${markerId}`,
+            {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                fields: claimFields,
+              }),
+            }
+          );
+
+      if (!claimRes.ok) continue;
+
+      const claimed =
+        (await claimRes.json()) as FirestoreDocument;
+
+      const deliveredIds = new Set(
+        getStringArrayField(
+          existingFields,
+          'deliveredTokenIds'
+        )
+      );
+
+      let retryReason: string | null = null;
+
+      try {
+        const hasDueTasks = await hasTasksDueToday(
+          accessToken,
+          projectId,
+          uid,
+          date,
+          getStringArrayField(fields, 'mutedListIds')
+        );
+
+        if (hasDueTasks) {
+          const tokensRes = await fetch(
+            `${base}/users/${uid}/fcmTokens?pageSize=1000`,
+            { headers }
+          );
+
+          if (!tokensRes.ok) {
+            throw new Error(
+              `DAILY_TOKEN_LOOKUP_${tokensRes.status}`
+            );
+          }
+
+          const tokensData =
+            (await tokensRes.json()) as {
+              documents?: FirestoreDocument[];
+            };
+
+          for (const tokenDoc of tokensData.documents ?? []) {
+            const tokenId =
+              tokenDoc.name.split('/').pop() ??
+              tokenDoc.name;
+
+            const token =
+              tokenDoc.fields?.token?.stringValue;
+
+            if (!token || deliveredIds.has(tokenId)) {
+              continue;
+            }
+
+            const ttlSeconds = Math.floor(
+              (dueWindow.expiresAtMs - clock()) / 1000
+            );
+
+            if (ttlSeconds <= 0) {
+              retryReason = 'DAILY_NOTIFICATION_EXPIRED';
+              break;
+            }
+
+            try {
+              const fcmRes = await fetch(
+                `https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`,
+                {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify({
+                    message: {
+                      token,
+
+                      data: {
+                        title: 'ToDo',
+                        body: 'You have tasks due today',
+                        kind: 'daily-due',
+                        date,
+                        expiresAtMs: String(
+                          dueWindow.expiresAtMs
+                        ),
+                        url: '/tasks/my-day',
+                      },
+
+                      webpush: {
+                        headers: {
+                          Urgency: 'normal',
+                          TTL: String(ttlSeconds),
+                        },
+                      },
+                    },
+                  }),
+                }
+              );
+
+              if (fcmRes.ok) {
+                deliveredIds.add(tokenId);
+                continue;
+              }
+
+              const errorText = await fcmRes.text();
+
+              if (
+                isPermanentInvalidTokenError(
+                  fcmRes.status,
+                  errorText
+                )
+              ) {
+                await fetch(
+                  `https://firestore.googleapis.com/v1/${tokenDoc.name}`,
+                  {
+                    method: 'DELETE',
+                    headers,
+                  }
+                );
+              } else {
+                retryReason =
+                  `DAILY_FCM_HTTP_${fcmRes.status}`;
+              }
+            } catch {
+              retryReason = 'DAILY_FCM_NETWORK_ERROR';
+            }
+          }
+        }
+      } catch {
+        retryReason = 'DAILY_LOOKUP_FAILED';
+      }
+
+      const nextAttempts = attempts + 1;
+
+      const expired =
+        clock() >= dueWindow.expiresAtMs;
+
+      const shouldRetry =
+        retryReason !== null &&
+        !expired &&
+        nextAttempts < REMINDER_MAX_RETRY_ATTEMPTS;
+
+      const finalStatus = shouldRetry
+        ? 'retry'
+        : retryReason
+          ? 'skipped'
+          : 'done';
+
+      const finalRes = await patchDocumentFields(
+        accessToken,
+        claimed.name,
+        {
+          status: {
+            stringValue: finalStatus,
+          },
+
+          attempts: {
+            integerValue: String(nextAttempts),
+          },
+
+          deliveredTokenIds:
+            toFirestoreStringArray(
+              Array.from(deliveredIds)
+            ),
+
+          claimExpiresAtMs: {
+            nullValue: null,
+          },
+
+          nextRetryAtMs: shouldRetry
+            ? {
+                integerValue: String(
+                  Math.min(
+                    clock() +
+                      computeRetryBackoffMs(nextAttempts),
+                    dueWindow.expiresAtMs
+                  )
+                ),
+              }
+            : { nullValue: null },
+
+          lastError: retryReason
+            ? { stringValue: retryReason }
+            : { nullValue: null },
+        },
+        claimed.updateTime
+      );
+
+      logReminderEvent({
+        event: 'daily_due_notification_processed',
+        status: finalRes.ok
+          ? finalStatus
+          : 'UPDATE_FAILED',
+        date,
+        deliveredDevices: deliveredIds.size,
+        attempts: nextAttempts,
+      });
+    } catch {
+      logReminderEvent({
+        event: 'daily_due_notification_failed',
+      });
+    }
+  }
+}
+
 export default {
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(processDueReminders(env));
+    ctx.waitUntil(processDailyDueNotifications(env));
   },
   async fetch(request: Request, env: Env) {
     if (request.method === 'OPTIONS') {

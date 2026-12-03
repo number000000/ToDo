@@ -338,6 +338,9 @@ export function App() {
   };
   const [selection, setSelection] = useState<ViewSelection>(() => {
     const path = window.location.pathname.toLowerCase();
+    if (path === '/tasks/my-day') {
+      return { type: 'smart', id: 'my-day' };
+    }
     if (path === '/tasks/important') return { type: 'smart', id: 'important' };
     if (path === '/tasks/planned') return { type: 'smart', id: 'planned' };
     if (path === '/tasks/all') return { type: 'smart', id: 'all' };
@@ -393,6 +396,12 @@ export function App() {
   const showCompleted = Boolean(completedExpandedByView[currentViewKey]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mobileView, setMobileView] = useState<'home' | 'list' | 'search'>(() => {
+    if (
+      window.location.pathname.toLowerCase() ===
+      '/tasks/my-day'
+    ) {
+      return 'list';
+    }
     try {
       const saved = sessionStorage.getItem('todo_pull_refresh_view');
       if (saved === 'list' || saved === 'search' || saved === 'home') {
@@ -1245,15 +1254,54 @@ export function App() {
       clipboardToastTimerRef.current = null;
     }, 2400);
   };
+  
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-const [viewMode, setViewMode] = useState<'list' | 'grid' | 'board'>('list');
-const [boardGroupBy, setBoardGroupBy] = useState<BoardGroupBy>('priority');
-const [filterModalState, setFilterModalState] = useState<{ open: boolean; editing: SavedFilter | null }>({
-  open: false,
-  editing: null,
-});
-const [gridEditId, setGridEditId] = useState<string | null>(null);
-const [gridEditText, setGridEditText] = useState('');
+  const [viewMode, setViewMode] = useState<'list' | 'grid' | 'board'>('list');
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) {
+      return;
+    }
+
+    const handleNotificationMessage = (
+      event: MessageEvent
+    ) => {
+      const data = event.data;
+
+      if (
+        data?.type === 'OPEN_NOTIFICATION' &&
+        data.url === '/tasks/my-day'
+      ) {
+        setSelectedItemId(null);
+        setSearchQuery('');
+        setSelection({
+          type: 'smart',
+          id: 'my-day',
+        });
+        setMobileView('list');
+        setViewMode('list');
+      }
+    };
+
+    navigator.serviceWorker.addEventListener(
+      'message',
+      handleNotificationMessage
+    );
+
+    return () => {
+      navigator.serviceWorker.removeEventListener(
+        'message',
+        handleNotificationMessage
+      );
+    };
+  }, []);
+
+  const [boardGroupBy, setBoardGroupBy] = useState<BoardGroupBy>('priority');
+  const [filterModalState, setFilterModalState] = useState<{ open: boolean; editing: SavedFilter | null }>({
+    open: false,
+    editing: null,
+  });
+  const [gridEditId, setGridEditId] = useState<string | null>(null);
+  const [gridEditText, setGridEditText] = useState('');
   const [collapsedLists, setCollapsedLists] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem('todo-collapsed-lists');

@@ -122,18 +122,34 @@ describe('reminder worker /run endpoint protection', () => {
     expect(JSON.stringify(body)).not.toContain('Sensitive');
   });
 
-  it('runs processDueReminders via scheduled handler without needing REMINDER_RUN_SECRET', async () => {
+  it('runs both notification processors via scheduled handler without needing REMINDER_RUN_SECRET', async () => {
     const fetchSpy = mockEmptyReminderRun();
     const pending: Promise<unknown>[] = [];
+
     const ctx = {
       waitUntil(promise: Promise<unknown>) {
         pending.push(promise);
       },
     } as unknown as ExecutionContext;
 
-    await worker.scheduled({} as ScheduledEvent, makeEnv({ REMINDER_RUN_SECRET: undefined }), ctx);
-    expect(pending).toHaveLength(1);
-    await expect(pending[0]).resolves.toMatchObject({ checked: 0, sent: 0 });
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await worker.scheduled(
+      {} as ScheduledEvent,
+      makeEnv({ REMINDER_RUN_SECRET: undefined }),
+      ctx
+    );
+
+    expect(pending).toHaveLength(2);
+
+    const [reminderResult, dailyResult] =
+      await Promise.all(pending);
+
+    expect(reminderResult).toMatchObject({
+      checked: 0,
+      sent: 0,
+    });
+
+    expect(dailyResult).toBeUndefined();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
   });
 });

@@ -227,7 +227,11 @@ export async function unregisterDevicePushToken(
 export async function showLocalNotification(
   title: string,
   body: string,
-  taskId?: string
+  taskId?: string,
+  details: {
+    url?: string;
+    tag?: string;
+  } = {}
 ): Promise<void> {
   if (!isNotificationApiSupported() || Notification.permission !== 'granted') {
     return;
@@ -236,14 +240,28 @@ export async function showLocalNotification(
     body,
     icon: '/icon.svg',
     badge: '/icon.svg',
-    tag: taskId ? `todo-reminder-${taskId}` : 'todo-reminder',
-    data: { url: '/', taskId: taskId ?? null },
+    tag: details.tag ?? (taskId ? `todo-reminder-${taskId}` : 'todo-reminder'),
+    data: {
+      url: details.url ?? '/',
+      taskId: taskId ?? null,
+    },
   };
   try {
     const reg = await navigator.serviceWorker.ready;
     await reg.showNotification(title, options);
   } catch {
-    new Notification(title, options);
+    const notification = new Notification(
+      title,
+      options
+    );
+
+    if (details.url) {
+      notification.onclick = () => {
+        window.focus();
+        window.location.assign(details.url!);
+        notification.close();
+      };
+    }
   }
 }
 
@@ -254,6 +272,30 @@ export async function subscribeForegroundMessages(
   if (!messaging) return () => {};
 
   return onMessage(messaging, (payload) => {
+    if (payload.data?.kind === 'daily-due') {
+      const expiresAtMs = Number(
+        payload.data.expiresAtMs
+      );
+
+      if (
+        !Number.isFinite(expiresAtMs) ||
+        Date.now() >= expiresAtMs
+      ) {
+        return;
+      }
+
+      void showLocalNotification(
+        'ToDo',
+        'You have tasks due today',
+        undefined,
+        {
+          url: '/tasks/my-day',
+          tag: `todo-daily-due-${payload.data.date}`,
+        }
+      );
+
+      return;
+    }
     const listId = payload.data?.listId;
     if (listId && isListMuted?.(listId)) return;
     const title =

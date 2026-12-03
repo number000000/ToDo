@@ -16,6 +16,9 @@ export interface AppSettings {
   moveStarredToTop: boolean;
   playCompletionSound: boolean;
   reminderNotifications: boolean;
+  dailyDueNotifications: boolean;
+  dailyDueNotificationTime: string;
+  dailyDueNotificationTimeZone: string;
   themeMode: 'light' | 'dark' | 'glass-light' | 'glass-dark' | 'system';
   themeModeExplicit: boolean;
   smartImportant: boolean;
@@ -41,6 +44,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   moveStarredToTop: true,
   playCompletionSound: true,
   reminderNotifications: false,
+  dailyDueNotifications: false,
+  dailyDueNotificationTime: '09:00',
+  dailyDueNotificationTimeZone: '',
   themeMode: 'dark',
   themeModeExplicit: false,
   smartImportant: true,
@@ -79,15 +85,40 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+function Toggle({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
   return (
-    <div className="setting-toggle" style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.85rem', color: 'var(--color-text-2)' }}>
+    <div
+      className="setting-toggle"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px',
+        fontSize: '0.85rem',
+        color: 'var(--color-text-2)',
+        opacity: disabled ? 0.45 : 1,
+      }}
+    >
       <button
         type="button"
         className={`toggle-pill ${checked ? 'on' : ''}`}
         role="switch"
         aria-checked={checked}
         aria-label={label}
+        disabled={disabled}
+        style={{
+          filter: disabled ? 'grayscale(1)' : undefined,
+          cursor: disabled ? 'not-allowed' : undefined,
+        }}
         onClick={() => onChange(!checked)}
       >
         <span className="toggle-knob" />
@@ -342,6 +373,105 @@ export function SettingsModal({
                 return here and turn on reminder notifications.
               </div>
             )}
+            <div
+              style={{
+                marginLeft: '14px',
+                paddingLeft: '14px',
+                marginTop: '10px',
+                borderLeft: '2px solid var(--color-border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div
+                style={{
+                  fontSize: '0.9rem',
+                  fontWeight: 600,
+                  opacity: settings.reminderNotifications ? 1 : 0.45,
+                }}
+              >
+                Daily due-date notification
+              </div>
+
+              <Toggle
+                label="Daily due-date notification"
+                checked={settings.dailyDueNotifications}
+                disabled={!settings.reminderNotifications}
+                onChange={(enabled) => {
+                  if (!settings.reminderNotifications) return;
+
+                  onUpdateSettings({
+                    dailyDueNotifications: enabled,
+                    ...(enabled && !settings.dailyDueNotificationTimeZone
+                      ? {
+                          dailyDueNotificationTimeZone:
+                            Intl.DateTimeFormat().resolvedOptions().timeZone,
+                        }
+                      : {}),
+                  });
+                }}
+              />
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  fontSize: '0.85rem',
+                  opacity:
+                    settings.reminderNotifications &&
+                    settings.dailyDueNotifications
+                      ? 1
+                      : 0.45,
+                }}
+              >
+                Notification time
+
+                <input
+                  type="time"
+                  aria-label="Daily notification time"
+                  value={settings.dailyDueNotificationTime}
+                  disabled={
+                    !settings.reminderNotifications ||
+                    !settings.dailyDueNotifications
+                  }
+                  onChange={(e) => {
+                    const time = e.target.value;
+
+                    if (/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+                      onUpdateSettings({
+                        dailyDueNotificationTime: time,
+                      });
+                    }
+                  }}
+                />
+              </label>
+
+              {settings.dailyDueNotificationTimeZone && (
+                <div
+                  style={{
+                    fontSize: '0.75rem',
+                    color: 'var(--color-text-2)',
+                  }}
+                >
+                  Time zone: {settings.dailyDueNotificationTimeZone}
+                </div>
+              )}
+
+              <div
+                style={{
+                  fontSize: '0.78rem',
+                  color: 'var(--color-text-2)',
+                  lineHeight: 1.5,
+                }}
+              >
+                {!settings.reminderNotifications
+                  ? 'Notifications are disabled on this device.'
+                  : 'Receive a notification once a day if you have unfinished tasks due today.'}
+              </div>
+            </div>
           </SettingBlock>
           <SettingBlock id="theme" highlighted={highlightedSettingId === 'theme'} label="Theme">
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', maxWidth: '220px' }}>

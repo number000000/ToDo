@@ -118,6 +118,9 @@ interface PushPayloadData {
   url?: string;
   taskId?: string;
   listId?: string;
+  kind?: string;
+  date?: string;
+  expiresAtMs?: string;
 }
 
 self.addEventListener('push', (event) => {
@@ -131,6 +134,16 @@ self.addEventListener('push', (event) => {
   }
 
   const payload = raw.data ?? raw.notification ?? {};
+  const isDailyDueNotification = payload.kind === 'daily-due';
+
+  if (isDailyDueNotification) {
+    const expiresAtMs = Number(payload.expiresAtMs);
+
+    if (!Number.isFinite(expiresAtMs) || Date.now() >= expiresAtMs) {
+      return;
+    }
+  }
+
   const title = payload.title || 'To Do Reminder';
   const body = payload.body || 'You have a scheduled task reminder.';
   const url = payload.url || '/';
@@ -148,7 +161,7 @@ self.addEventListener('push', (event) => {
       body,
       icon: '/icons/icon-192.png',
       badge: '/icons/badge-96.png',
-      tag: payload.taskId ? `todo-reminder-${payload.taskId}` : 'todo-reminder',
+      tag: isDailyDueNotification ? `todo-daily-due-${payload.date}` : payload.taskId ? `todo-reminder-${payload.taskId}` : 'todo-reminder',
       data: {
         url,
         taskId: payload.taskId ?? null,
