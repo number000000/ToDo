@@ -65,6 +65,7 @@ import type { ListTemplate, SavedFilter, TaskActivity } from './types/todo';
 import {
   buildNextRecurringItemPayload,
   getNextRepeatDate,
+  type RepeatCustom,
 } from './lib/recurrence';
 import {
   buildBackupArchive,
@@ -109,6 +110,10 @@ import {
   TodoList,
   ViewSelection,
 } from './types/todo';
+import {
+  QuickAddRepeatMenu,
+  formatRepeatLabel,
+} from './components/CustomRepeatEditor';
 
 const EmojiPicker = lazy(() =>
   import('./components/EmojiPicker').then((m) => ({ default: m.EmojiPicker }))
@@ -745,6 +750,19 @@ export function App() {
   const [viewAnnouncement, setViewAnnouncement] = useState('');
   const [addDueDate, setAddDueDate] = useState<string | null>(null);
   const [addRepeat, setAddRepeat] = useState<RepeatRule>('none');
+  const [addRepeatCustom, setAddRepeatCustom] = useState<RepeatCustom | null>(null);
+
+  const handleSelectAddRepeat = (
+    rule: RepeatRule,
+    custom: RepeatCustom | null
+  ) => {
+    setAddRepeat(rule);
+    setAddRepeatCustom(
+      rule === 'custom' ? custom : null
+    );
+    setAddRepeatMenuOpen(false);
+  };
+
   const [darkMode, setDarkMode] = useState(() => {
     if (appSettings.themeMode === 'dark' || appSettings.themeMode === 'glass-dark') return true;
     if (appSettings.themeMode === 'light' || appSettings.themeMode === 'glass-light') return false;
@@ -2595,12 +2613,33 @@ const [gridEditText, setGridEditText] = useState('');
       const targetListId = await ensureDefaultList();
       const parsed = smartParseEnabled ? parseTaskInput(newItemText) : null;
       const addedText = parsed?.hasMatch ? parsed.title : newItemText.trim();
+      
+      const resolvedRepeat =
+        addRepeat !== 'none'
+          ? addRepeat
+          : (parsed?.repeat ?? 'none');
+
+      const resolvedRepeatCustom =
+        resolvedRepeat === 'custom'
+          ? addRepeatCustom
+          : null;
+
       const resolvedDueDate =
         addDueDate ??
         parsed?.dueDate ??
-        (selection.type === 'smart' && selection.id === 'planned' ? todayStr : null);
-      const resolvedReminderAtMs = addReminderAtMs ?? parsed?.reminderAtMs ?? null;
-      const resolvedRepeat = addRepeat !== 'none' ? addRepeat : (parsed?.repeat ?? 'none');
+        (
+          resolvedRepeat === 'custom' ||
+          (
+            selection.type === 'smart' &&
+            selection.id === 'planned'
+          )
+            ? todayStr
+            : null
+        );
+
+      const resolvedReminderAtMs =
+        addReminderAtMs ?? parsed?.reminderAtMs ?? null;
+
       const addedRef = await addDoc(collection(db, 'lists', targetListId, 'items'), {
         listId: targetListId,
         ownerUid: user.uid,
@@ -2616,6 +2655,7 @@ const [gridEditText, setGridEditText] = useState('');
         reminderAtMs: resolvedReminderAtMs,
         reminderNotified: false,
         repeat: resolvedRepeat,
+        repeatCustom: resolvedRepeatCustom,
         tags: parsed?.tags ?? [],
         priority: parsed?.priority ?? null,
         estimateMinutes: parsed?.estimateMinutes ?? null,
@@ -2631,6 +2671,7 @@ const [gridEditText, setGridEditText] = useState('');
       setAddDueDate(null);
       setAddReminderAtMs(null);
       setAddRepeat('none');
+      setAddRepeatCustom(null);
       pushUndo({
         label: `add "${addedText}"`,
         undo: async () => {
@@ -5689,7 +5730,9 @@ const [gridEditText, setGridEditText] = useState('');
                     await Promise.all(lines.map((line) => addDoc(collection(db, "lists", targetListId, "items"), {
                       listId: targetListId, ownerUid: user.uid, text: line, done: false, important: false,
                       myDayDate: selection.type === "smart" && selection.id === "my-day" ? todayStr : null,
-                      dueDate: addDueDate, repeat: addRepeat, notes: "", category: null, steps: [], createdAtMs: Date.now(), completedAtMs: null,
+                      dueDate: addDueDate ?? (addRepeat === 'custom' ? todayStr : null), 
+                      repeat: addRepeat, repeatCustom: addRepeat === 'custom' ? addRepeatCustom : null, 
+                      notes: "", category: null, steps: [], createdAtMs: Date.now(), completedAtMs: null,
                     })));
                   }
                 }}
@@ -5792,16 +5835,32 @@ const [gridEditText, setGridEditText] = useState('');
                       <path d="M17.5 14.5a3.5 3.5 0 1 1-3 5.3" />
                       <path d="M17.5 12.8v2.4h2.4" />
                     </svg>
-                    {addRepeat !== "none" && <span className="add-task-icon-label">{addRepeat}</span>}
+                    {addRepeat !== 'none' && (
+                      <span className="add-task-icon-label">
+                        {formatRepeatLabel(addRepeat, addRepeatCustom)}
+                      </span>
+                    )}
                   </button>
                   {addRepeatMenuOpen && (
-                    <div className="top-bar-popover" role="menu" style={{ minWidth: '160px', right: 0, left: 'auto' }}>
-                      {(['daily', 'weekdays', 'weekly', 'monthly', 'yearly'] as const).map((r) => (
-                        <button key={r} type="button" role="menuitem" className="account-popover-item" onClick={() => { setAddRepeat(r); setAddRepeatMenuOpen(false); }}>
-                          {r.charAt(0).toUpperCase() + r.slice(1)}
-                        </button>
-                      ))}
-                      {addRepeat !== 'none' && <button type="button" role="menuitem" className="account-popover-item danger" onClick={() => { setAddRepeat('none'); setAddRepeatMenuOpen(false); }}>Never</button>}
+                    <div
+                      className="top-bar-popover"
+                      style={{
+                        width: '280px',
+                        maxWidth: 'calc(100vw - 24px)',
+                        right: 0,
+                        left: 'auto',
+                      }}
+                    >
+                      <QuickAddRepeatMenu
+                        rule={addRepeat}
+                        custom={addRepeatCustom}
+                        firstDueDate={
+                          addDueDate ??
+                          parsedNewTask?.dueDate ??
+                          todayStr
+                        }
+                        onSelect={handleSelectAddRepeat}
+                      />
                     </div>
                   )}
                 </div>
@@ -6671,21 +6730,17 @@ const [gridEditText, setGridEditText] = useState('');
                     </div>
                   )}
                   {addRepeatMenuOpen && (
-                    <div className="mobile-picker-menu" role="menu" aria-label="Repeat options">
-                      {(['daily', 'weekdays', 'weekly', 'monthly', 'yearly'] as const).map((r) => (
-                        <button
-                          key={r}
-                          type="button"
-                          role="menuitem"
-                          className={`account-popover-item ${addRepeat === r ? 'active' : ''}`}
-                          onClick={() => { setAddRepeat(r); setAddRepeatMenuOpen(false); }}
-                        >
-                          {r.charAt(0).toUpperCase() + r.slice(1)}
-                        </button>
-                      ))}
-                      {addRepeat !== 'none' && (
-                        <button type="button" role="menuitem" className="account-popover-item danger" onClick={() => { setAddRepeat('none'); setAddRepeatMenuOpen(false); }}>Never</button>
-                      )}
+                    <div className="mobile-picker-menu">
+                      <QuickAddRepeatMenu
+                        rule={addRepeat}
+                        custom={addRepeatCustom}
+                        firstDueDate={
+                          addDueDate ??
+                          parsedNewTask?.dueDate ??
+                          todayStr
+                        }
+                        onSelect={handleSelectAddRepeat}
+                      />
                     </div>
                   )}
                 </div>
@@ -6786,7 +6841,7 @@ const [gridEditText, setGridEditText] = useState('');
                     <path d="m7 22-4-4 4-4" />
                     <path d="M21 13v1a4 4 0 0 1-4 4H3" />
                   </svg>
-                  <span>{addRepeat !== 'none' ? addRepeat.charAt(0).toUpperCase() + addRepeat.slice(1) : 'Repeat'}</span>
+                  <span>{formatRepeatLabel(addRepeat, addRepeatCustom)}</span>
                 </button>
               </div>
             </form>

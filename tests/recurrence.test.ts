@@ -84,6 +84,92 @@ describe('getNextRepeatDate', () => {
 
     expect(getNextRepeatDate({ baseDate: null, rule: 'none', referenceDate: '2026-11-27' })).toBeNull();
   });
+
+  it.each([
+    {
+      interval: 3,
+      unit: 'days' as const,
+      baseDate: '2026-12-02',
+      expected: '2026-12-05',
+    },
+    {
+      interval: 2,
+      unit: 'weeks' as const,
+      baseDate: '2026-12-02',
+      expected: '2026-12-16',
+    },
+    {
+      interval: 3,
+      unit: 'months' as const,
+      baseDate: '2026-12-02',
+      expected: '2027-03-02',
+    },
+    {
+      interval: 2,
+      unit: 'years' as const,
+      baseDate: '2026-12-02',
+      expected: '2028-12-02',
+    },
+  ])(
+    'advances custom recurrence every $interval $unit',
+    ({ interval, unit, baseDate, expected }) => {
+      expect(
+        getNextRepeatDate({
+          baseDate,
+          rule: 'custom',
+          custom: {
+            interval,
+            unit,
+            days: [],
+          },
+        })
+      ).toBe(expected);
+    }
+  );
+
+  it('anchors custom recurrence to due date instead of completion date', () => {
+    expect(
+      getNextRepeatDate({
+        baseDate: '2026-12-02',
+        referenceDate: '2026-12-05',
+        rule: 'custom',
+        custom: {
+          interval: 2,
+          unit: 'weeks',
+          days: [],
+        },
+      })
+    ).toBe('2026-12-16');
+  });
+
+  it('clamps custom monthly recurrence at month end', () => {
+    expect(
+      getNextRepeatDate({
+        baseDate: '2027-01-31',
+        rule: 'custom',
+        custom: {
+          interval: 1,
+          unit: 'months',
+          days: [],
+        },
+      })
+    ).toBe('2027-02-28');
+  });
+
+  it('uses local reference date when no base date exists', () => {
+    expect(
+      getNextRepeatDate({
+        baseDate: null,
+        referenceDate: '2026-12-02',
+        rule: 'custom',
+        custom: {
+          interval: 2,
+          unit: 'weeks',
+          days: [],
+        },
+      })
+    ).toBe('2026-12-16');
+  });
 });
 
 describe('buildNextRecurringItemPayload', () => {

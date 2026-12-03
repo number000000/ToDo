@@ -26,6 +26,10 @@ import {
   isImageFile,
   saveAttachmentBlob,
 } from '../lib/attachmentStorage';
+import {
+  CustomRepeatEditor,
+  formatRepeatLabel,
+} from './CustomRepeatEditor';
 
 function addDaysStr(baseYmd: string, days: number): string {
   const [y, m, d] = baseYmd.split('-').map(Number);
@@ -104,9 +108,6 @@ export function TaskDetail({
     return { top, left };
   };
   const [customRepeatOpen, setCustomRepeatOpen] = useState(false);
-  const [repeatInterval, setRepeatInterval] = useState(item.repeatCustom?.interval ?? 1);
-  const [repeatUnit, setRepeatUnit] = useState<'days' | 'weeks' | 'months' | 'years'>(item.repeatCustom?.unit ?? 'weeks');
-  const [repeatDays, setRepeatDays] = useState<number[]>(item.repeatCustom?.days ?? []);
   const [assignNoteOpen, setAssignNoteOpen] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileUploadProgress, setFileUploadProgress] = useState<{
@@ -753,12 +754,21 @@ export function TaskDetail({
           <button
             type="button"
             className="detail-schedule-trigger"
-            aria-expanded={repeatOptionsOpen}
+            aria-expanded={repeatOptionsOpen || customRepeatOpen}
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
-              setScheduleAnchorRect({ top: rect.top, bottom: rect.bottom, left: rect.left });
-              const next = !repeatOptionsOpen;
+
+              setScheduleAnchorRect({
+                top: rect.top,
+                bottom: rect.bottom,
+                left: rect.left,
+              });
+
+              const next = !(repeatOptionsOpen || customRepeatOpen);
+
               setRepeatOptionsOpen(next);
+              setCustomRepeatOpen(false);
+
               setRemindOptionsOpen(false);
               setRemindPickerOpen(false);
               setDueDateOptionsOpen(false);
@@ -767,26 +777,54 @@ export function TaskDetail({
           >
             <RepeatIcon size={20} />
             <span>Repeat</span>
-            {item.repeat && item.repeat !== 'none' && <span className="detail-schedule-value">{item.repeat === 'custom' ? 'Custom' : item.repeat.charAt(0).toUpperCase() + item.repeat.slice(1)}</span>}
+
+            {item.repeat && item.repeat !== 'none' && (
+              <span className="detail-schedule-value">
+                {formatRepeatLabel(
+                  item.repeat,
+                  item.repeatCustom
+                )}
+              </span>
+            )}
           </button>
+
           {repeatOptionsOpen && (
-            <div className="detail-schedule-menu" role="menu" aria-label="Repeat options" style={getScheduleFixedStyle(248, 280)}>
-              {(['daily', 'weekdays', 'weekly', 'monthly', 'yearly'] as RepeatRule[]).map((rule) => (
+            <div
+              className="detail-schedule-menu"
+              role="menu"
+              aria-label="Repeat options"
+              style={getScheduleFixedStyle(248, 280)}
+            >
+              {(
+                [
+                  'daily',
+                  'weekdays',
+                  'weekly',
+                  'monthly',
+                  'yearly',
+                ] as RepeatRule[]
+              ).map((rule) => (
                 <button
                   key={rule}
                   type="button"
                   role="menuitem"
                   className="detail-schedule-menu-item"
                   onClick={() => {
-                    onUpdate(item, { repeat: rule });
+                    void onUpdate(item, {
+                      repeat: rule,
+                      repeatCustom: null,
+                    });
+
                     setRepeatOptionsOpen(false);
                   }}
                 >
                   <RepeatIcon size={16} />
-                  <span>{rule.charAt(0).toUpperCase() + rule.slice(1)}</span>
+                  <span>{formatRepeatLabel(rule)}</span>
                 </button>
               ))}
+
               <div className="detail-schedule-menu-divider" />
+
               <button
                 type="button"
                 role="menuitem"
@@ -799,15 +837,21 @@ export function TaskDetail({
                 <RepeatIcon size={16} />
                 <span>Custom…</span>
               </button>
+
               {item.repeat && item.repeat !== 'none' && (
                 <>
                   <div className="detail-schedule-menu-divider" />
+
                   <button
                     type="button"
                     role="menuitem"
                     className="detail-schedule-menu-item danger"
                     onClick={() => {
-                      onUpdate(item, { repeat: 'none' });
+                      void onUpdate(item, {
+                        repeat: 'none',
+                        repeatCustom: null,
+                      });
+
                       setRepeatOptionsOpen(false);
                     }}
                   >
@@ -817,6 +861,23 @@ export function TaskDetail({
                 </>
               )}
             </div>
+          )}
+
+          {customRepeatOpen && (
+            <CustomRepeatEditor
+              initialValue={item.repeatCustom}
+              firstDueDate={item.dueDate ?? todayStr}
+              onCancel={() => setCustomRepeatOpen(false)}
+              onSave={(custom) => {
+                void onUpdate(item, {
+                  repeat: 'custom',
+                  repeatCustom: custom,
+                  dueDate: item.dueDate ?? todayStr,
+                });
+
+                setCustomRepeatOpen(false);
+              }}
+            />
           )}
         </section>
       </div>
@@ -1201,76 +1262,6 @@ export function TaskDetail({
           </div>
         )}
       </div>
-
-      {customRepeatOpen && (
-        <div className="detail-card" style={{ border: '1px solid var(--color-accent)' }}>
-          <div className="detail-section-label">Custom repeat</div>
-          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginBottom: '8px' }}>
-            <input
-              type="number"
-              min={1}
-              value={repeatInterval}
-              onChange={(e) => setRepeatInterval(Math.max(1, Number(e.target.value) || 1))}
-              style={{ width: '56px' }}
-              aria-label="Repeat interval"
-            />
-            <AppSelect
-              ariaLabel="Recurrence type"
-              value={repeatUnit}
-              options={[
-                { value: 'days', label: 'days' },
-                { value: 'weeks', label: 'weeks' },
-                { value: 'months', label: 'months' },
-                { value: 'years', label: 'years' },
-              ]}
-              onChange={(val) => setRepeatUnit(val as 'days' | 'weeks' | 'months' | 'years')}
-            />
-          </div>
-          {repeatUnit === 'weeks' && (
-            <div style={{ display: 'flex', gap: '4px', marginBottom: '8px' }}>
-              {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((dLabel, idx) => {
-                const active = repeatDays.includes(idx);
-                return (
-                  <button
-                    key={dLabel}
-                    type="button"
-                    onClick={() => setRepeatDays((prev) => (prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx]))}
-                    style={{
-                      padding: '3px 6px',
-                      fontSize: '0.75rem',
-                      borderRadius: '4px',
-                      border: '1px solid var(--color-border)',
-                      background: active ? 'var(--color-accent)' : 'transparent',
-                      color: active ? 'var(--color-text-inverse)' : 'var(--color-text)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {dLabel}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
-            <button type="button" className="chip-btn" onClick={() => setCustomRepeatOpen(false)}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={repeatUnit === 'weeks' && repeatDays.length === 0}
-              className="chip-btn"
-              style={{ background: 'var(--color-accent)', color: 'var(--color-text-inverse)', opacity: repeatUnit === 'weeks' && repeatDays.length === 0 ? 0.5 : 1 }}
-              onClick={() => {
-                const sortedDays = repeatUnit === 'weeks' ? [...repeatDays].sort((a, b) => a - b) : [];
-                onUpdate(item, { repeat: 'custom', repeatCustom: { interval: repeatInterval, unit: repeatUnit, days: sortedDays } });
-                setCustomRepeatOpen(false);
-              }}
-            >
-              Save
-            </button>
-          </div>
-        </div>
-      )}
 
       {(() => {
         const taskTypingLabel = formatTypingLabel(typingPeers);
