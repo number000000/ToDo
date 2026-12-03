@@ -21,8 +21,15 @@ export function RichNotesEditor({
   onCommit,
 }: RichNotesEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
-  const lastSyncedRef = useRef<string>(value);
+  const lastSyncedRef = useRef<string | null>(null);
   const lastItemIdRef = useRef<string>(itemId);
+  const pendingMarkdownRef = useRef<string | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const onCommitRef = useRef(onCommit);
+  useEffect(() => {
+    onCommitRef.current = onCommit;
+  }, [onCommit]);
+
   const savedRangeRef = useRef<Range | null>(null);
   const editingLinkRef = useRef<HTMLAnchorElement | null>(null);
   const [linkModal, setLinkModal] = useState<{
@@ -132,17 +139,60 @@ export function RichNotesEditor({
     }
   }, []);
 
+  const flushPendingCommit = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    const markdown = pendingMarkdownRef.current;
+
+    if (markdown === null) return;
+
+    pendingMarkdownRef.current = null;
+
+    onCommitRef.current(markdown);
+  }, []);
+  useEffect(() => {
+    return () => {
+      flushPendingCommit();
+    };
+  }, [flushPendingCommit]);
+
   const syncFromDom = useCallback(
     (commit = false) => {
       const el = editorRef.current;
       if (!el) return;
+
       const md = editorElementToMarkdown(el);
-      lastSyncedRef.current = md;
-      setIsEmpty(!md.trim());
-      onChange(md);
-      if (commit) onCommit(md);
+
+      if (md !== lastSyncedRef.current) {
+        lastSyncedRef.current = md;
+
+        setIsEmpty(!md.trim());
+        onChange(md);
+
+        pendingMarkdownRef.current = md;
+
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+
+        if (!commit) {
+          // Debounced autosave with a 500 ms delay
+          saveTimerRef.current = window.setTimeout(
+            flushPendingCommit,
+            500
+          );
+        }
+      }
+
+      if (commit) {
+        flushPendingCommit();
+      }
     },
-    [onChange, onCommit]
+    [onChange, flushPendingCommit]
   );
 
   const runExecCommand = (cmd: string, arg?: string) => {
@@ -584,7 +634,7 @@ export function RichNotesEditor({
         onMouseUp={refreshActiveFormats}
         onKeyDown={handleKeyDown}
         onClick={handleEditorClick}
-        onBlur={() => syncFromDom(true)}
+        onBlur={flushPendingCommit}
       />
 
       <div

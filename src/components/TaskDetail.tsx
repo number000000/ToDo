@@ -1288,9 +1288,10 @@ export function TaskDetail({
           }}
           onCommit={(md) => {
             onTypingActivity?.(null, item.id);
-            if (md !== item.notes) {
-              void onUpdate(item, { notes: md });
-            }
+
+            void onUpdate(item, { notes: md }).catch((err) => {
+              console.error('Failed to save task notes:', err);
+            });
           }}
         />
       </div>
