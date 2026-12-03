@@ -1534,10 +1534,11 @@ export async function processDailyDueNotifications(
 
     try {
       const date = dueWindow.date;
-      const markerId = `daily-due-${date}`;
+      const markerId = date;
 
-      const markerUrl =
-        `${base}/users/${uid}/private/${markerId}`;
+      const markerCollectionUrl = `${base}/users/${uid}/private/settings/daily-reminders`;
+
+      const markerUrl = `${markerCollectionUrl}/${markerId}`;
 
       const markerRes = await fetch(
         markerUrl,
@@ -1616,7 +1617,7 @@ export async function processDailyDueNotifications(
             existing.updateTime
           )
         : await fetch(
-            `${base}/users/${uid}/private?documentId=${markerId}`,
+            `${markerCollectionUrl}?documentId=${markerId}`,
             {
               method: 'POST',
               headers,
