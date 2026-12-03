@@ -816,7 +816,7 @@ async function verifyFirebaseIdToken(
   };
 }
 
-async function sendFcmToUser(
+export async function sendFcmToUser(
   accessToken: string,
   projectId: string,
   uid: string,
@@ -845,7 +845,7 @@ async function sendFcmToUser(
       return 0;
     }
   }
-  
+
   const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
   const tokensRes = await fetch(`${firestoreBase}/users/${uid}/fcmTokens`, {
     headers: { Authorization: `Bearer ${accessToken}` },

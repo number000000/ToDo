@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   isPermanentInvalidTokenError,
   processDueReminders,
+  sendFcmToUser,
   type Env,
 } from '../workers/reminder-cron/src/index';
 
@@ -99,10 +100,201 @@ describe('isPermanentInvalidTokenError', () => {
 });
 
 describe('processDueReminders reliability', () => {
-  it('keeps reminder retryable when user has no device tokens', async () => {
+  it('delivers reminder when user settings document does not exist', async () => {
+    const patches: Array<{
+      body: Record<string, unknown>;
+    }> = [];
+
+    const sentTokens: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return Response.json({ access_token: 'tok' });
+        }
+
+        if (url.includes(':runQuery')) {
+          return Response.json([
+            makeItemDoc('task-no-settings'),
+          ]);
+        }
+
+        if (url.includes('/private/settings')) {
+          return new Response('Not Found', {
+            status: 404,
+          });
+        }
+
+        if (url.includes('/fcmTokens')) {
+          return Response.json({
+            documents: [
+              {
+                name: 'projects/demo-project/databases/(default)/documents/users/user-1/fcmTokens/tok-1',
+                fields: {
+                  token: { stringValue: 'fcm-1' },
+                },
+              },
+            ],
+          });
+        }
+
+        if (url.includes('messages:send')) {
+          const body = JSON.parse(String(init?.body));
+
+          sentTokens.push(body.message.token);
+
+          return Response.json({ name: 'msg/1' });
+        }
+
+        if (init?.method === 'PATCH') {
+          patches.push({
+            body: JSON.parse(String(init.body)),
+          });
+
+          return Response.json({});
+        }
+
+        throw new Error(`Unexpected fetch: ${url}`);
+      }
+    );
+
+    const result = await processDueReminders(
+      makeEnv(),
+      { nowMs: 2_000_000 }
+    );
+
+    expect(result).toMatchObject({
+      checked: 1,
+      claimed: 1,
+      sent: 1,
+      delivered: 1,
+      retried: 0,
+      skipped: 0,
+    });
+
+    expect(sentTokens).toEqual(['fcm-1']);
+
+    const finalPatch =
+      patches[patches.length - 1].body.fields;
+
+    expect(finalPatch).toMatchObject({
+      reminderNotified: { booleanValue: true },
+      reminderStatus: { stringValue: 'delivered' },
+      reminderLastError: { nullValue: null },
+      reminderNextRetryAtMs: { nullValue: null },
+    });
+  });
+
+  it('retries reminder when settings lookup fails', async () => {
+    const patches: Array<{
+      body: Record<string, unknown>;
+    }> = [];
+
+    let tokenLookupCount = 0;
+    let fcmSendCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return Response.json({ access_token: 'tok' });
+        }
+
+        if (url.includes(':runQuery')) {
+          return Response.json([
+            makeItemDoc('task-settings-failure'),
+          ]);
+        }
+
+        if (url.includes('/private/settings')) {
+          return new Response('Service Unavailable', {
+            status: 503,
+          });
+        }
+
+        if (url.includes('/fcmTokens')) {
+          tokenLookupCount++;
+          return Response.json({ documents: [] });
+        }
+
+        if (url.includes('messages:send')) {
+          fcmSendCount++;
+          return Response.json({ name: 'msg/1' });
+        }
+
+        if (init?.method === 'PATCH') {
+          patches.push({
+            body: JSON.parse(String(init.body)),
+          });
+
+          return Response.json({});
+        }
+
+        throw new Error(`Unexpected fetch: ${url}`);
+      }
+    );
+
+    const result = await processDueReminders(
+      makeEnv(),
+      { nowMs: 2_000_000 }
+    );
+
+    expect(result).toMatchObject({
+      checked: 1,
+      claimed: 1,
+      sent: 0,
+      delivered: 0,
+      retried: 1,
+    });
+
+    expect(tokenLookupCount).toBe(0);
+    expect(fcmSendCount).toBe(0);
+
+    const finalPatch =
+      patches[patches.length - 1].body.fields;
+
+    expect(finalPatch).toMatchObject({
+      reminderNotified: { booleanValue: false },
+      reminderStatus: { stringValue: 'retry' },
+      reminderAttempts: { integerValue: '1' },
+      reminderClaimExpiresAtMs: { nullValue: null },
+      reminderNextRetryAtMs: {
+        integerValue: '2060000',
+      },
+      reminderLastError: {
+        stringValue: 'SETTINGS_LOOKUP_FAILED',
+      },
+    });
+  });
+
+  it('permanently skips reminder when user has no device tokens', async () => {
     const patches: Array<{ url: string; body: Record<string, unknown> }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/private/settings')) {
+        return Response.json({
+          fields: {
+            mutedListIds: {
+              arrayValue: {
+                values: [],
+              },
+            },
+          },
+        });
+      }
       if (url.includes('oauth2.googleapis.com/token')) {
         return Response.json({ access_token: 'tok' });
       }
@@ -120,18 +312,133 @@ describe('processDueReminders reliability', () => {
     });
 
     const result = await processDueReminders(makeEnv(), { nowMs: 2_000_000 });
-    expect(result).toMatchObject({ checked: 1, claimed: 1, sent: 0, delivered: 0, retried: 1 });
+    expect(result).toMatchObject({
+      checked: 1,
+      claimed: 1,
+      sent: 0,
+      delivered: 0,
+      retried: 0,
+      skipped: 1,
+    });
 
     const finalPatch = patches[patches.length - 1].body.fields as Record<string, Record<string, unknown>>;
-    expect(finalPatch.reminderNotified).toEqual({ booleanValue: false });
-    expect(finalPatch.reminderStatus).toEqual({ stringValue: 'retry' });
-    expect(finalPatch.reminderLastError).toEqual({ stringValue: 'NO_DEVICE_TOKENS' });
+
+    expect(finalPatch.reminderNotified)
+      .toEqual({ booleanValue: true });
+
+    expect(finalPatch.reminderStatus)
+      .toEqual({ stringValue: 'skipped' });
+
+    expect(finalPatch.reminderLastError)
+      .toEqual({ stringValue: 'NO_DEVICE_TOKENS' });
+  });
+
+  it('permanently skips reminders belonging to muted lists', async () => {
+    const patches: Array<{
+      body: Record<string, unknown>;
+    }> = [];
+
+    let tokenLookupCount = 0;
+    let fcmSendCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return Response.json({ access_token: 'tok' });
+        }
+
+        if (url.includes(':runQuery')) {
+          return Response.json([
+            makeItemDoc('task-muted-list'),
+          ]);
+        }
+
+        if (url.includes('/private/settings')) {
+          return Response.json({
+            fields: {
+              mutedListIds: {
+                arrayValue: {
+                  values: [
+                    { stringValue: 'list-1' },
+                  ],
+                },
+              },
+            },
+          });
+        }
+
+        if (url.includes('/fcmTokens')) {
+          tokenLookupCount++;
+          return Response.json({ documents: [] });
+        }
+
+        if (url.includes('messages:send')) {
+          fcmSendCount++;
+          return Response.json({ name: 'msg/1' });
+        }
+
+        if (init?.method === 'PATCH') {
+          patches.push({
+            body: JSON.parse(String(init.body)),
+          });
+
+          return Response.json({});
+        }
+
+        throw new Error(`Unexpected fetch: ${url}`);
+      }
+    );
+
+    const result = await processDueReminders(
+      makeEnv(),
+      { nowMs: 2_000_000 }
+    );
+
+    expect(result).toMatchObject({
+      checked: 1,
+      claimed: 1,
+      sent: 0,
+      delivered: 0,
+      retried: 0,
+      skipped: 1,
+    });
+
+    expect(tokenLookupCount).toBe(0);
+    expect(fcmSendCount).toBe(0);
+
+    const finalPatch =
+      patches[patches.length - 1].body.fields;
+
+    expect(finalPatch).toMatchObject({
+      reminderNotified: { booleanValue: true },
+      reminderStatus: { stringValue: 'skipped' },
+      reminderLastError: { stringValue: 'LIST_MUTED' },
+      reminderNextRetryAtMs: { nullValue: null },
+    });
   });
 
   it('keeps reminder retryable when token lookup fails transiently', async () => {
     const patches: Array<{ body: Record<string, unknown> }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/private/settings')) {
+        return Response.json({
+          fields: {
+            mutedListIds: {
+              arrayValue: {
+                values: [],
+              },
+            },
+          },
+        });
+      }
       if (url.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'tok' });
       if (url.includes(':runQuery')) return Response.json([makeItemDoc('task-token-503')]);
       if (url.includes('/fcmTokens')) return new Response('Service Unavailable', { status: 503 });
@@ -156,6 +463,17 @@ describe('processDueReminders reliability', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/private/settings')) {
+        return Response.json({
+          fields: {
+            mutedListIds: {
+              arrayValue: {
+                values: [],
+              },
+            },
+          },
+        });
+      }
       if (url.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'tok' });
       if (url.includes(':runQuery')) return Response.json([makeItemDoc('task-mixed')]);
       if (url.includes('/fcmTokens') && (!init?.method || init.method === 'GET')) {
@@ -216,6 +534,17 @@ describe('processDueReminders reliability', () => {
     patches.length = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/private/settings')) {
+        return Response.json({
+          fields: {
+            mutedListIds: {
+              arrayValue: {
+                values: [],
+              },
+            },
+          },
+        });
+      }
       if (url.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'tok' });
       if (url.includes(':runQuery')) {
         return Response.json([
@@ -259,6 +588,17 @@ describe('processDueReminders reliability', () => {
     const sentForTasks: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/private/settings')) {
+        return Response.json({
+          fields: {
+            mutedListIds: {
+              arrayValue: {
+                values: [],
+              },
+            },
+          },
+        });
+      }
       if (url.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'tok' });
       if (url.includes(':runQuery')) {
         return Response.json([
@@ -299,6 +639,17 @@ describe('processDueReminders reliability', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/private/settings')) {
+        return Response.json({
+          fields: {
+            mutedListIds: {
+              arrayValue: {
+                values: [],
+              },
+            },
+          },
+        });
+      }
       if (url.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'tok' });
       if (url.includes(':runQuery')) {
         const body = JSON.parse(String(init?.body)) as { structuredQuery: { startAt?: unknown } };
@@ -345,5 +696,118 @@ describe('processDueReminders reliability', () => {
       ],
       before: false,
     });
+  });
+});
+
+describe('collaborator notification filtering', () => {
+  it('only notifies recipients who have not muted the list', async () => {
+    const sentTokens: string[] = [];
+    const tokenLookupUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        // User 1 has muted list-1.
+        if (url.includes('/users/user-1/private/settings')) {
+          return Response.json({
+            fields: {
+              mutedListIds: {
+                arrayValue: {
+                  values: [
+                    { stringValue: 'list-1' },
+                  ],
+                },
+              },
+            },
+          });
+        }
+
+        // User 2 has not muted any lists.
+        if (url.includes('/users/user-2/private/settings')) {
+          return Response.json({
+            fields: {
+              mutedListIds: {
+                arrayValue: {
+                  values: [],
+                },
+              },
+            },
+          });
+        }
+
+        if (url.includes('/fcmTokens')) {
+          tokenLookupUrls.push(url);
+
+          const uid = url.includes('/users/user-1/')
+            ? 'user-1'
+            : 'user-2';
+
+          return Response.json({
+            documents: [
+              {
+                name: `projects/demo-project/databases/(default)/documents/users/${uid}/fcmTokens/tok-1`,
+                fields: {
+                  token: {
+                    stringValue: `fcm-${uid}`,
+                  },
+                },
+              },
+            ],
+          });
+        }
+
+        if (url.includes('messages:send')) {
+          const body = JSON.parse(String(init?.body));
+
+          sentTokens.push(body.message.token);
+
+          return Response.json({ name: 'msg/1' });
+        }
+
+        throw new Error(`Unexpected fetch: ${url}`);
+      }
+    );
+
+    const payload = {
+      title: 'Shared List',
+      body: 'Someone completed a task',
+      taskId: 'task-1',
+      listId: 'list-1',
+      url: '/',
+    };
+
+    const mutedUserSent = await sendFcmToUser(
+      'mock-access-token',
+      'demo-project',
+      'user-1',
+      payload
+    );
+
+    const enabledUserSent = await sendFcmToUser(
+      'mock-access-token',
+      'demo-project',
+      'user-2',
+      payload
+    );
+
+    expect(mutedUserSent).toBe(0);
+    expect(enabledUserSent).toBe(1);
+
+    expect(sentTokens).toEqual([
+      'fcm-user-2',
+    ]);
+
+    // The muted user's tokens should not even be queried.
+    expect(tokenLookupUrls).toHaveLength(1);
+
+    expect(tokenLookupUrls[0]).toContain(
+      '/users/user-2/fcmTokens'
+    );
   });
 });
